@@ -6,6 +6,7 @@ llm.library -- The user's documents as the answering code asks for them.
     search.by_words("Who is the plumber?", 4, 0.8)  # those with the question's words in one sentence
     search.begins("notes.txt", "Tradespeople")      # how each paragraph under that heading begins
     listing(DATA_DIR)                               # every file, and what became of it, for the upload page
+    names_of_documents(DATA_DIR, 400)               # their names as words, for Whisper
 
 What is made of the documents is the ingest's (aura/ingest/, a process of
 its own), and everything of it is asked through ingest/api.py. It is read
@@ -59,6 +60,22 @@ HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 def _as_said(name: str) -> str:
     """A folder's name, or a question, as it is said: "Harrow_&_Finch" is "harrow and finch"."""
     return " ".join(re.sub(r"[_\-]+", " ", name.replace("&", " and ")).lower().split())
+
+
+_names: dict = {}      # data folder -> (the ingest's generation, most, the names then)
+
+
+def names_of_documents(data_dir: Path, most: int) -> str:
+    """The names of the documents that can be asked about, as words, the last changed first, in at
+    most `most` characters (`ingest.api.names_of_documents`), read again when the documents have
+    changed: what Whisper is given to know them by (speech/whisper_engine.py, NAMES_GIVEN). It is
+    asked at every recording, from the listener's thread."""
+    generation = api.generation_of(data_dir)
+    if generation is None:
+        return ""
+    if _names.get(data_dir, (None, None))[:2] != (generation, most):
+        _names[data_dir] = (generation, most, api.names_of_documents(data_dir, most))
+    return _names[data_dir][2]
 
 
 def listing(data_dir: Path) -> list[dict]:

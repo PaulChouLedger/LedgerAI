@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -44,9 +45,34 @@ COMPUTE_TYPE = "float16"
 # longer one would be transcribed in pieces of this length.
 ENCODER_WINDOW_S = 24
 _WHOLE_WINDOW_S = 30        # what faster-whisper gives the encoder when left alone
-# Whisper is given no prompt. A prompt makes it sure of everything (its
-# no-speech score read 0.00 for a door slam as for a sentence), it can come
-# back as the transcript of a noise, and short answers scored worse with one.
+# Whisper is given the names of his documents, and nothing else, as words
+# it is to know (faster-whisper's `hotwords`, which go before the transcript
+# as text said earlier would): at most this many characters of them, the
+# last changed first (`llm.library.names_of_documents`, which aura.py gives
+# it), read again whenever the ingest's set changes. None: none. The puck
+# wrote a name of two words that one of its documents' names has run
+# together, said after "the game", as the possessive and two lower-case
+# words, five times of eleven on 27 and 28 December, and nothing was found
+# of it. Said by the simulation's voice at three rates on 29 December with
+# the room's noise, it was written as the document writes it 3 times in 12
+# with no names and 10 to 12 with the names of the puck's four documents,
+# and as the possessive 6 times with none and never with them. Thirty things
+# said that name nothing of his were written the same either way. Given the
+# names of the things the documents are about as well, it came out right
+# fewer times (7 to 8) and a sentence was once written twice: they are not
+# given.
+#
+# A prompt makes Whisper sure there is speech: with the names its no-speech
+# score read 0.00 for a door slam, the hum, the chords and the room as for a
+# sentence (0.01 to 0.22 without). That score is therefore taken without
+# them, of the same pass of the encoder: one step of the decoder more (0.05 s
+# on a Mac's CPU), the score Whisper gives with no prompt to the fourth
+# decimal. None of those sounds was written as a name, with the names or
+# with the things' names after them. Before 29 December Whisper
+# was given no prompt at all: one that was a sentence made it sure of
+# everything, came back as the transcript of a noise, and scored short
+# answers worse.
+NAMES_GIVEN = 400
 
 
 def _give_the_encoder(seconds: int) -> bool:
@@ -72,6 +98,42 @@ def _give_the_encoder(seconds: int) -> bool:
     return True
 
 
+class _ItsOwnNoSpeech:
+    """A result of the decoder with the no-speech score of another run on the same sound."""
+
+    def __init__(self, result, no_speech_prob: float) -> None:
+        self._result, self.no_speech_prob = result, no_speech_prob
+
+    def __getattr__(self, name):
+        return getattr(self._result, name)
+
+
+def _no_speech_without_the_names(model) -> bool:
+    """Have `model` (a faster-whisper WhisperModel) score whether there is speech as it does with no
+    prompt when it is given words to know; False, with the reason in the log, if it cannot be made to.
+
+    Each piece of a recording is encoded once and decoded in `generate_with_fallback`, with the
+    words before the start of the transcript. This runs one step of the decoder more on the same
+    output of the encoder, from the start alone, and its no-speech score is the one the piece is
+    given, which faster-whisper also decides by whether a piece is silence."""
+    given = getattr(model, "generate_with_fallback", None)
+    if given is None or not hasattr(model, "model"):
+        print("[whisper_engine] This faster-whisper decodes another way; Whisper is given no names")
+        return False
+
+    def generate_with_fallback(encoder_output, prompt, tokenizer, options):
+        result, *rest = given(encoder_output, prompt, tokenizer, options)
+        if options.hotwords:
+            start = [*tokenizer.sot_sequence, *([tokenizer.no_timestamps] if options.without_timestamps else [])]
+            alone = model.model.generate(encoder_output, [start], max_length=len(start) + 1,
+                                         return_no_speech_prob=True, beam_size=1)[0]
+            result = _ItsOwnNoSpeech(result, alone.no_speech_prob)
+        return (result, *rest)
+
+    model.generate_with_fallback = generate_with_fallback
+    return True
+
+
 class WhisperEngine:
     """In-process faster-whisper wrapper with GPU locking."""
 
@@ -79,6 +141,10 @@ class WhisperEngine:
         self._model = None
         self._loaded = False
         self._window_s = _WHOLE_WINDOW_S        # what the encoder is given; set when the model is loaded
+        self._names_given = False               # whether it can be given the names (set when it is loaded)
+        self._names_from: Optional[Callable[[int], str]] = None
+        self._names = ""                        # what it was given last
+        self._names_failed: Optional[str] = None
 
     @property
     def loaded(self) -> bool:
@@ -103,6 +169,7 @@ class WhisperEngine:
                 compute_type=COMPUTE_TYPE,
                 download_root=hf_cache,
             )
+            self._names_given = bool(NAMES_GIVEN) and _no_speech_without_the_names(self._model)
             self._loaded = True
             print(f"[whisper_engine] Model loaded in {time.monotonic()-t0:.1f}s")
             return True
@@ -126,6 +193,7 @@ class WhisperEngine:
             print("[whisper_engine] Model not loaded!")
             return "", -1.0, 1.0
 
+        names = self._names_now() if self._names_given else ""
         t0 = time.monotonic()
 
         with gpu_lock:
@@ -141,6 +209,7 @@ class WhisperEngine:
                     no_speech_threshold=0.6,
                     log_prob_threshold=-1.0,
                     chunk_length=self._window_s,    # a longer recording is cut into pieces of what the encoder is given
+                    hotwords=names or None,
                 )
                 segment_list = list(segments)
             except RuntimeError as e:
@@ -166,6 +235,29 @@ class WhisperEngine:
             f"conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})"
         )
         return text, avg_log_prob, no_speech_prob
+
+    def names_from(self, names: Callable[[int], str]) -> None:
+        """Give Whisper, from the next recording on, what `names(most)` returns then: the names of his
+        documents, ", " between them, in at most `most` characters (aura.py gives it
+        `llm.library.names_of_documents`; the speech part does not read the documents itself)."""
+        self._names_from = names
+
+    def _names_now(self) -> str:
+        """The names of his documents now (NAMES_GIVEN); "" if there are none or they cannot be read."""
+        if self._names_from is None:
+            return ""
+        try:
+            names = self._names_from(NAMES_GIVEN)
+        except Exception as e:
+            if self._names_failed != str(e):
+                print(f"[whisper_engine] The names of the documents could not be read, and Whisper is given none: {e}")
+            self._names_failed = str(e)
+            return ""
+        if names != self._names or self._names_failed is not None:
+            print(f"[whisper_engine] Whisper is given the names of {len(names.split(', ')) if names else 0} "
+                  f"documents ({len(names)} characters)")
+        self._names, self._names_failed = names, None
+        return names
 
     def warmup(self) -> None:
         """Send 1s silence to prime CUDA JIT."""

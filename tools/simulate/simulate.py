@@ -1068,6 +1068,10 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     from speech.volume import Volume
     from speech.wake_word import THRESHOLD
     llm_client, listener, speaker = LLMClient(), Listener(), Speaker()
+    from core import config
+    from llm.library import names_of_documents
+    from speech.whisper_engine import whisper_engine
+    whisper_engine.names_from(lambda most: names_of_documents(config.DATA_DIR, most))
     Volume()
     Conversation(speaker, llm_client)
     Shutdown(speaker)

@@ -135,6 +135,9 @@ def main() -> int:
         # What is said after her answer with no wake phrase is answered only
         # in her owner's voice, once she has learned it: the lock says whose it is.
         listener = Listener(her_owner=lock)
+        from speech.whisper_engine import whisper_engine
+        from llm.library import names_of_documents
+        whisper_engine.names_from(lambda most: names_of_documents(config.DATA_DIR, most))   # Whisper knows his documents' names
         speaker = Speaker()
         Volume()        # the loudspeaker at the level the settings keep
         from device.report import Reporter

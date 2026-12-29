@@ -128,7 +128,8 @@ def test_a_faster_whisper_that_fills_a_recording_another_way_is_left_at_30_secon
 
 
 def test_whisper_is_given_the_recording_and_no_words_to_expect(engine):
-    """A prompt comes back as the transcript of a noise, and hides how unsure Whisper is."""
+    """No sentence before the transcript: one came back as the transcript of a noise, and hid how
+    unsure Whisper is. (The names of his documents are words to know, below.)"""
     engine._model.segments = [segment(" Yes.", -0.4, 0.02)]
     assert engine.transcribe(np.zeros(16000, np.float32)) == ("Yes.", -0.4, 0.02)
     [options] = engine._model.asked
@@ -146,3 +147,145 @@ def test_a_long_recording_comes_back_as_one_text_with_the_average_of_its_scores(
 
 def test_a_recording_whisper_finds_nothing_in_is_reported_as_no_speech(engine):
     assert engine.transcribe(np.zeros(16000, np.float32)) == ("", -1.0, 1.0)
+
+
+# --- The names of his documents ---------------------------------------------------------------
+
+class Decoding(Model):
+    """A stand-in that decodes as faster-whisper 1.2 does: each piece goes through its own
+    `generate_with_fallback` with the words before the transcript, and the piece is given the
+    no-speech score of what that returns. The decoder (`self.model.generate`) scores a start with
+    words before it as sure speech (0.0), and one without them as `self.no_speech`."""
+
+    def __init__(self, name, **settings):
+        super().__init__(name, **settings)
+        self.no_speech, self.decoded = 0.3, []
+        self.model = types.SimpleNamespace(generate=self._generate)
+
+    def _generate(self, encoder_output, prompts, **options):
+        self.decoded.append((prompts[0], options))
+        return [types.SimpleNamespace(no_speech_prob=0.0 if prompts[0][0] == "<prev>" else self.no_speech)]
+
+    def generate_with_fallback(self, encoder_output, prompt, tokenizer, options):
+        return self.model.generate(encoder_output, [prompt], max_length=448)[0], -0.2, 0.0, 1.0
+
+    def transcribe(self, audio, **options):
+        self.asked.append(options)
+        hot = options.get("hotwords")
+        tokenizer = types.SimpleNamespace(sot_sequence=["<sot>", "<en>", "<transcribe>"], no_timestamps="<nots>")
+        prompt = [*(["<prev>", hot] if hot else []), *tokenizer.sot_sequence]
+        result, *_ = self.generate_with_fallback("encoded", prompt, tokenizer,
+                                                 types.SimpleNamespace(hotwords=hot, without_timestamps=False))
+        return iter([segment(" Kettlebridge.", -0.2, result.no_speech_prob)]), None
+
+
+@pytest.fixture
+def documents(tmp_path, monkeypatch):
+    """The data folder the app is given, with the ingest's database in it; `add(name, mtime)` puts a
+    document there that can be asked about."""
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    from core import config
+    from ingest import store
+    from ingest.records import READY
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+
+    def add(name, mtime_ns=1, ready=True):
+        db = store.Store(tmp_path)
+        document = store.documents.add(db, name, name.encode().hex().ljust(64, "0")[:64], 10, mtime_ns)
+        if ready:
+            store.documents.note(db, document.id, state=READY)
+        db.close()
+
+    return add
+
+
+def given_the_names(engine):
+    """As aura.py gives them."""
+    from core import config
+    from llm.library import names_of_documents
+    engine.names_from(lambda most: names_of_documents(config.DATA_DIR, most))
+    return engine
+
+
+@pytest.fixture
+def named(load):
+    library = faster_whisper()
+    library["faster_whisper"].WhisperModel = Decoding
+    return given_the_names(load(library))
+
+
+@pytest.mark.parametrize("wires", ["aura/aura.py", "tools/simulate/simulate.py"])
+def test_the_app_and_the_simulation_give_whisper_the_names(wires):
+    assert "whisper_engine.names_from(lambda most: names_of_documents(config.DATA_DIR, most))" in (REPO / wires).read_text()
+
+
+def test_whisper_is_given_the_names_of_his_documents_as_words_to_know(named, documents):
+    """A name of a document's was written as the possessive and two lower-case words five times of
+    eleven on the puck; with the names of its documents given, never (the numbers are beside
+    NAMES_GIVEN)."""
+    documents("Kettlebridge-Lease-Notes.pdf", mtime_ns=1)
+    documents("Money/Harbour_Boat_Costs.xlsx", mtime_ns=2)
+    named.transcribe(np.zeros(16000, np.float32))
+    assert named._model.asked[-1]["hotwords"] == "Harbour Boat Costs, Kettlebridge Lease Notes"
+    assert named._model.asked[-1].get("initial_prompt") is None
+
+
+def test_the_no_speech_score_is_the_one_whisper_gives_without_the_names(named, documents):
+    """Given words before the transcript, Whisper scores a door slam as sure speech (0.00). One step
+    of the decoder more, from the start alone, on the same pass of the encoder, gives the score it
+    gives with no names, which is what the app and faster-whisper decide by."""
+    documents("notes.txt")
+    named._model.no_speech = 0.42
+    assert named.transcribe(np.zeros(16000, np.float32))[2] == 0.42
+    prompt, options = named._model.decoded[-1]
+    assert prompt == ["<sot>", "<en>", "<transcribe>"]
+    assert options["max_length"] == len(prompt) + 1 and options["return_no_speech_prob"] is True
+
+
+def test_a_device_with_no_documents_gives_whisper_no_names(named, documents, tmp_path):
+    named.transcribe(np.zeros(16000, np.float32))
+    assert named._model.asked[-1]["hotwords"] is None, "no database yet"
+    documents("being_read.pdf", ready=False)
+    named.transcribe(np.zeros(16000, np.float32))
+    assert named._model.asked[-1]["hotwords"] is None, "nothing that can be asked about"
+    assert len(named._model.decoded) == 2, "and no step of the decoder more"
+
+
+def test_the_names_are_read_again_when_the_documents_change(named, documents, capsys):
+    documents("a.pdf", mtime_ns=1)
+    named.transcribe(np.zeros(16000, np.float32))
+    named.transcribe(np.zeros(16000, np.float32))
+    assert capsys.readouterr().out.count("Whisper is given the names of 1 documents") == 1
+    documents("b.pdf", mtime_ns=2)
+    named.transcribe(np.zeros(16000, np.float32))
+    assert named._model.asked[-1]["hotwords"] == "b, a"
+    assert "Whisper is given the names of 2 documents (4 characters)" in capsys.readouterr().out
+
+
+def test_names_that_do_not_fit_are_left_out_whole(named, documents, monkeypatch):
+    monkeypatch.setattr(sys.modules["speech.whisper_engine"], "NAMES_GIVEN", 30)
+    documents("a_long_name_of_a_document_indeed.pdf", mtime_ns=3)
+    documents("Lease.pdf", mtime_ns=2)
+    documents("folder/Lease.pdf", mtime_ns=1)
+    named.transcribe(np.zeros(16000, np.float32))
+    assert named._model.asked[-1]["hotwords"] == "Lease"
+
+
+def test_names_that_cannot_be_read_leave_whisper_as_it_was(named, documents, monkeypatch, capsys):
+    from ingest import api
+    documents("notes.txt")
+    monkeypatch.setattr(api, "generation_of", lambda data_dir: 1 / 0)
+    for _ in range(2):
+        assert named.transcribe(np.zeros(16000, np.float32))[0] == "Kettlebridge."
+    assert named._model.asked[-1]["hotwords"] is None
+    assert capsys.readouterr().out.count("could not be read, and Whisper is given none") == 1
+
+
+def test_a_faster_whisper_that_decodes_another_way_gives_whisper_no_names(load, documents, capsys):
+    """The score without the names is had through a method of the library; without it the names
+    are not given, since its no-speech score would then be worth nothing."""
+    documents("notes.txt")
+    engine = given_the_names(load())
+    assert "Whisper is given no names" in capsys.readouterr().out
+    engine.transcribe(np.zeros(16000, np.float32))
+    assert engine._model.asked[-1]["hotwords"] is None

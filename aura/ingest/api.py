@@ -11,10 +11,11 @@ ingest.api -- What the chat side asks of the user's documents. The one module of
     documents.every()                                       # every passage that can be asked about, in order
     documents.files()                                       # name -> its size, when it was written, what was counted of it
     api.listing(DATA_DIR)                                   # every file of the user's, and what became of it
+    api.names_of_documents(DATA_DIR, 400)                   # their names as words, for Whisper to know them by
 
 The search holds the vectors in memory and is one thread's: the thread that
 answers. What only reads the database (`every`, `files`, `settled`,
-`listing`) may be asked from any thread.
+`listing`, `generation_of`, `names_of_documents`) may be asked from any thread.
 
 `where` is where.py: a passage's sentences and where each stands. `matters` is
 matters.py: what a document treats, heading by heading. `Thread` and
@@ -23,6 +24,7 @@ matters.py: what a document treats, heading by heading. `Thread` and
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -258,3 +260,24 @@ def listing(data_dir: Path, db: Optional[Store] = None) -> list[dict]:
         else:
             found.append({"name": name, "progress": document.progress} if document.id in begun else {"name": name})
     return found
+
+
+def generation_of(data_dir: Path) -> Optional[int]:
+    """`Documents.generation` without the search: None where the ingest has no database yet."""
+    return _store(data_dir).generation() if database(data_dir).exists() else None
+
+
+def names_of_documents(data_dir: Path, most: int) -> str:
+    """The names of the documents that can be asked about, as words ("Kettlebridge_Lease-Notes.pdf" in any
+    folder is "Kettlebridge Lease Notes"), the last changed first, as many whole names as fit in `most`
+    characters, ", " between them; "" where the ingest has no database yet. It only reads."""
+    if not database(data_dir).exists():
+        return ""
+    ready = sorted((document for document in store.documents.every(_store(data_dir)) if document.state == READY),
+                   key=lambda document: -document.mtime_ns)
+    given: list[str] = []
+    for document in ready:
+        name = " ".join(re.sub(r"[_\-]+", " ", Path(document.name.rsplit("/", 1)[-1]).stem).split())
+        if name and name not in given and len(", ".join([*given, name])) <= most:
+            given.append(name)
+    return ", ".join(given)
