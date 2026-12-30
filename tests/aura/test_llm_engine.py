@@ -1474,6 +1474,7 @@ def words(text):
     ("It costs 1,240.50 dollars. That is all.", ["It costs 1,240.50 dollars.", "That is all."]),
     ("The plumber is Dr. Okafor. Call him.", ["The plumber is Dr. Okafor.", "Call him."]),
     ("It leaves at 7 p.m. on Thursday.", ["It leaves at 7 p.m. on Thursday."]),
+    ("The case is Hale et al. v. Orchard Institute. It is open.", ["The case is Hale et al. v. Orchard Institute.", "It is open."]),
     ("Take a coat, e.g. the blue one.", ["Take a coat, e.g. the blue one."]),
     ('She said "no." Then she left.', ['She said "no."', "Then she left."]),
     ("Wait... it is here.", ["Wait...", "it is here."]),
@@ -2067,6 +2068,11 @@ def test_a_direct_reply_is_empty_without_the_model_or_when_it_fails(engine_modul
     ("What have I been buying?", True),
     ("When does my passport expire?", True),
     ("Who is our dentist?", True),
+    ("How much are we looking at for our roof?", True),
+    ("What are we paying for the van?", True),
+    # "we" is nobody
+    ("So what kind of what kind of knife are we looking at?", False),
+    ("What sort of size are we talking about?", False),
     # how something is done, and what he should do
     ("How do I get to the station?", False),
     ("Should I sell my car?", False),

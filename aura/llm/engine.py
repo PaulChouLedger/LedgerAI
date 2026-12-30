@@ -432,6 +432,9 @@ HIS_OWN = re.compile(r"\b(my|our|mine|ours|i've|we've|i'm|we're)\b|\b(did|do|doe
 HOW_TO = re.compile(r"\bhow (do|does|can|could|should|would|to)\b|\b(can|could|should|shall|may|must) (i|we)\b"
                     r"|\bwhat (do|can|could|should) (i|we) do\b", re.IGNORECASE)
 HIS_OWN_IS_LOOKED_UP = True
+# "We" in these is nobody: "What kind of knife are we looking at?" asks nothing of his own (the Orin NX, 30
+# December: such a question of an everyday thing was given passages of a case at 0.53, and answered from them).
+WE_IS_NOBODY = re.compile(r"\b(?:are|were) we (?:looking at|talking about|talking|dealing with)\b", re.IGNORECASE)
 
 
 def a_title(said: str) -> str:
@@ -453,7 +456,7 @@ def asks_for_his_own(said: str) -> bool:
         # and not "Would you tell me if I was about to make a mistake?"
         return bool(REQUEST.search(said) and re.search(r"\b(my|our)\s+\w", said, re.IGNORECASE)
                     and not ADVICE.search(said))
-    return bool((QUESTION.search(said) or REQUEST.search(said)) and HIS_OWN.search(said)
+    return bool((QUESTION.search(said) or REQUEST.search(said)) and HIS_OWN.search(WE_IS_NOBODY.sub(" ", said))
                 and not ADVICE.search(said) and not HOW_TO.search(said))
 
 
@@ -872,7 +875,8 @@ USER = "The user is {name}."
 # whole), or at a line break.
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
 # ... unless the full stop belongs to one of these
-_ABBREVIATIONS = ("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "a.m", "p.m")
+_ABBREVIATIONS = ("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "a.m", "p.m",
+                  "al", "v")               # "Reed et al. v. Asterion"
 
 # The reply's first sentence is given as far as a comma, semicolon or colon
 # when it has one this many characters in or further, and the rest of it
