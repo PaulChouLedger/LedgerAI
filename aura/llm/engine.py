@@ -761,6 +761,9 @@ NAMES_ARE = "[In my documents {names}.]"
 # amount before tax for five of the six such prices of the 1,026 that it was asked for, and said so ("cost
 # 14.99 before tax"), where what was paid is the total (the Mac, 23 December). None: she is told nothing.
 WITH_TAX = "[In these tables what a thing cost is its total, with tax. Give the amount before tax only when I ask for it.]"
+CURRENCY_SOURCE = ("[Use a currency for a workbook amount only if that workbook specifies it. "
+                   "Otherwise give the number in digits alone. A price in another document does not tell you the currency.]")
+ASKS_CURRENCY = re.compile(r"\bcurrenc(?:y|ies)\b", re.I)
 BEFORE_TAX = re.compile(r"\b(sub-?total|net|before tax|excl\.? tax|excluding tax|pre-?tax)\b[^;\n]*:\s*\S*\d[^;\n]*;"
                         r"[^\n]*\btotal\b[^;\n]*:\s*\S*\d", re.IGNORECASE)
 # A name the documents do not have, with a word they do not have at all, is held against their names by
@@ -2695,8 +2698,14 @@ class LLMEngine:
             yours = you_are(prompt, own, state.active_user_name)
             judge = JUDGE_NOTE.format(file=self.judging) if JUDGE_NOTE and self.judging else ""
             with_tax = WITH_TAX if WITH_TAX and any(BEFORE_TAX.search(passage.text) for passage in own) else ""
+            # The model used a prospectus's prices to put units on unrelated purchases.
+            currency = ""
+            if ASKS_CURRENCY.search(asked_as) and any(WORKBOOK.search(p.file) for p in passages):
+                currency = CURRENCY_SOURCE
+            elif workbook and any(p.file != workbook[0].file and sums.mentions_currency(p.text) for p in own):
+                currency = CURRENCY_SOURCE
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours, with_tax,
-                                                                 heard, worked_out, counted, broad, no_such_time, its_month,
+                                                                 heard, worked_out, currency, counted, broad, no_such_time, its_month,
                                                                  goes_on_from, judge) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 

@@ -55,6 +55,12 @@ SEPARATE_CURRENCIES = ("[The amounts are in different currencies. Give only the 
 _CURRENCY = re.compile(r"[$£€¥₹]|(?<![a-z])(?:USD|CAD|AUD|NZD|HKD|SGD|EUR|GBP|JPY|CNY|INR|CHF|MXN|BRL|"
                        r"SEK|NOK|DKK|PLN|ZAR|KRW|AED|ILS|TWD|THB|PHP|CZK|TRY)(?![a-z])", re.I)
 _SYMBOLS = {"£": "GBP", "€": "EUR", "₹": "INR"}
+_NAMED_CURRENCY = re.compile(r"\b(?:dollars?|pounds?|euros?|yen|rupees?|pesos?|francs?)\b", re.I)
+
+
+def mentions_currency(text: str) -> bool:
+    """A cue to keep sources separate, not proof of the unit of any particular value."""
+    return bool(_CURRENCY.search(text) or _NAMED_CURRENCY.search(text))
 
 
 def _mixed_currencies(found: list) -> bool:

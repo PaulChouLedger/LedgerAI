@@ -2213,6 +2213,34 @@ def test_mixed_currencies_keep_the_missing_sheet_without_giving_a_false_sum(rule
     assert said.count(rule.sums.SEPARATE_CURRENCIES) == 1
 
 
+@pytest.mark.parametrize("offer", ["Offers cost 15 pounds.", "Membership: $35.", "Fee: 30 EUR."])
+def test_a_price_in_another_document_does_not_supply_a_workbooks_currency(rule, offer):
+    march, april, may, _ = a_workbook()
+    other = passage(offer, file="offers.md", score=0.6)
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply("What did I spend?", []))
+    said = last_of(engine._llm.asked[-1][0])
+    assert offer in said and "1046.75" in said
+    assert said.index(offer) < said.index(rule.CURRENCY_SOURCE) < said.index("[My question is:")
+
+
+def test_currency_reminder_does_not_change_unrelated_questions(rule):
+    march, april, _, other = a_workbook()
+    price = passage("Offers cost 15 pounds.", file="offers.md", score=0.6)
+    for found in ([march, april], [march, other], [price, other]):
+        engine = engine_with(rule, Model(), found)
+        list(engine.reply("What did I spend?", []))
+        assert rule.CURRENCY_SOURCE not in last_of(engine._llm.asked[-1][0])
+
+
+def test_direct_currency_question_needs_support_in_the_workbook_itself(rule):
+    march, april, _, _ = a_workbook()
+    engine = engine_with(rule, Model(), [march, april])
+    list(engine.reply("Which currency is the spreadsheet in?", []))
+    assert rule.CURRENCY_SOURCE in last_of(engine._llm.asked[-1][0])
+
+
 def test_the_sum_of_a_whole_documents_totals_is_worked_out_for_the_model(rule, capsys):
     """Told to give each total as written and never to add up, the 4B added up: "$3,338.41" and
     "$3,938.41" for 1154.91, 852.15 and 2731."""
