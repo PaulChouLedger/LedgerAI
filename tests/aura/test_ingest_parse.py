@@ -1210,6 +1210,54 @@ def test_each_sheet_of_a_workbook_is_a_section_and_each_row_names_its_columns(tm
     ]
 
 
+def test_unlabelled_workbook_rows_keep_their_first_record_and_cell_positions(tmp_path):
+    import openpyxl
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Orders"
+    sheet.append(["Valve", None, 23])
+    sheet.append(["Cover", 3, 18])
+    sheet.append(["Seal", 1, 5])
+    book.create_sheet("One").append(["Repair", "$45.50"])
+    book.create_sheet("Dated").append([datetime.date(2025, 6, 1), "Paid"])
+    book.save(tmp_path / "notes.xlsx")
+    cuts = passages(tmp_path / "notes.xlsx")
+    assert cuts == [
+        Passage("Orders", "Column A: Valve; Column C: 23\nColumn A: Cover; Column B: 3; Column C: 18\n"
+                          "Column A: Seal; Column B: 1; Column C: 5"),
+        Passage("One", "Column A: Repair; Column B: $45.50"),
+        Passage("Dated", "Column A: 1 June 2025; Column B: Paid")]
+    assert len(cuts[0].parts) == 3
+
+
+def test_workbook_titles_year_columns_and_new_tables_do_not_relabel_records(tmp_path):
+    import openpyxl
+    book = openpyxl.Workbook()
+    for row in (["Quarterly costs"], ["Site", 2025, 2026], ["North", 80, 75], [],
+                ["South", 50, 60], [], ["Supplier", "Charge"], ["Cable", 34],
+                ["Supplier", "Charge"], ["Valve", 10]):
+        book.active.append(row)
+    book.save(tmp_path / "notes.xlsx")
+    assert passages(tmp_path / "notes.xlsx") == [
+        Passage("Sheet", "Quarterly costs\nSite: North; 2025: 80; 2026: 75\n"
+                         "Site: South; 2025: 50; 2026: 60\nSupplier: Cable; Charge: 34\nSupplier: Valve; Charge: 10")]
+
+
+def test_a_missing_amount_after_a_gap_is_not_a_new_header_and_a_lone_year_is_kept(tmp_path):
+    import openpyxl
+    book = openpyxl.Workbook()
+    for row in (["Item", "Vendor", "Cost"], ["Plate", "Red", 18], [],
+                ["Cable", "Blue", None], ["Seal", "Green", 7]):
+        book.active.append(row)
+    book.create_sheet("Year").append(["Built", 2001])
+    book.create_sheet("Dates").append(["Renewed", "2025-03-01"])
+    book.save(tmp_path / "notes.xlsx")
+    assert passages(tmp_path / "notes.xlsx") == [
+        Passage("Sheet", "Item: Plate; Vendor: Red; Cost: 18\nItem: Cable; Vendor: Blue\nItem: Seal; Vendor: Green; Cost: 7"),
+        Passage("Year", "Column A: Built; Column B: 2001"),
+        Passage("Dates", "Column A: Renewed; Column B: 2025-03-01")]
+
+
 # --- the household scenario ----------------------------------------------------
 
 def household_documents() -> list[Path]:

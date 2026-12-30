@@ -118,6 +118,8 @@ def plan(db: Store, stages: tuple = config.STAGES) -> None:
         found = True                            # whether the stage is one it must pass to be asked about
         with db.writing():
             for stage, version in stages:
+                if stage == "parse" and config.SHEET_LAYOUT and document.name.lower().endswith(".xlsx"):
+                    version += ":sheet:" + config.SHEET_LAYOUT
                 if again or stage not in noted or noted[stage].version != version:
                     store.jobs.put(db, Job(document.id, stage, version, WAITING, 0))
                     again, anew = True, anew or found

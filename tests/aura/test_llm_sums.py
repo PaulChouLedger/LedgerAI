@@ -59,6 +59,14 @@ def test_a_sheet_that_is_in_two_passages_is_one_table(sums):
     assert sums.totals(found) == [("March", "228.19", 228.19), ("April", "750.18", 750.18)]
 
 
+def test_column_positions_are_not_prices_or_proof_of_a_financial_total(sums):
+    unknown = under("Codes", "Column A: Blue valve; Column B: 20\nColumn A: Red valve; Column B: 30\n"
+                             "Column A: Cable; Column B: 50")
+    assert sums.totals([unknown]) == []
+    assert sums.worked_out("How much did the valves cost?", [unknown]) == ""
+    assert sums.totals([unknown, under("April", APRIL)]) == [("April", "750.18", 750.18)]
+
+
 def test_nothing_is_a_total_by_its_name(sums):
     """A last row called "GRAND TOTAL" that is not the sum of the rows above it is not added: a sheet of
     which a part is missing, or a row that is something else."""

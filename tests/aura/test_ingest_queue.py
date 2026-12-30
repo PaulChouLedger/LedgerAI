@@ -317,6 +317,28 @@ def test_a_stage_that_has_done_a_part_is_called_again(db, folder):
     assert store.jobs.of(db)[0].tries == 0, "a part done is no failure"
 
 
+def test_a_workbook_reader_change_only_requeues_workbooks_once(db, folder, monkeypatch):
+    for name in ("records.XLSX", "other.pdf"):
+        (folder / name).write_text("test")
+    looked(db, folder)
+    stages = {stage: lambda db, doc: None for stage, _ in config.STAGES}
+    monkeypatch.setattr(config, "SHEET_LAYOUT", "", raising=False)
+    queue.plan(db)
+    while queue.work(db, stages):
+        pass
+    monkeypatch.setattr(config, "SHEET_LAYOUT", "1")
+    queue.plan(db)
+    for stage in stages:
+        assert states(db)[("records.XLSX", stage)] == WAITING
+        assert states(db)[("other.pdf", stage)] == DONE
+    assert store.documents.named(db, "other.pdf").state == READY
+    assert store.documents.named(db, "records.XLSX").state == NEW
+    while queue.work(db, stages):
+        pass
+    queue.plan(db)
+    assert set(states(db).values()) == {DONE}
+
+
 def test_a_stage_made_another_way_is_done_again_and_those_after_it(db, folder):
     (folder / "notes.txt").write_text("one")
     looked(db, folder)

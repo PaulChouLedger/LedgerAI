@@ -63,6 +63,21 @@ def test_the_closest_passages_come_first_with_where_they_are_from(data, ingest):
     assert found[0].parts, "it says where it stands in its document"
 
 
+def test_a_single_unlabelled_record_is_searchable_after_ingest_with_its_source(data, ingest):
+    import openpyxl
+    book = openpyxl.Workbook()
+    book.active.title = "Workshop"
+    book.active.append(["Radiator valve", 31])
+    book.save(data / "input/scan.xlsx")
+    ingest.sync()
+    search = search_of(data)
+    found = search.by_words("radiator valve", 2, 0.8)
+    assert len(found) == 1
+    assert (found[0].file, found[0].heading, found[0].text) == (
+        "scan.xlsx", "Workshop", "Column A: Radiator valve; Column B: 31")
+    assert found[0].parts and search.facts_of("scan.xlsx")["sheet_layout"]
+
+
 def test_no_more_passages_than_asked_for_and_none_under_the_score(data, ingest):
     put(data, "household_notes.txt", HOUSE)
     ingest.sync()

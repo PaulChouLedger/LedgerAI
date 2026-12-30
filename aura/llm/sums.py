@@ -36,6 +36,9 @@ from typing import Optional
 
 # A number as a cell has it: 1154.91, 1,154.91, $2,731, 300.00 USD. Not an order number or a date.
 _NUMBER = re.compile(r"^[^\d\-]{0,3}(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+(?:\.\d+)?)(?:\s?[A-Za-z%€£$]{1,3})?$")
+# Positional labels from ingest.parse.sheet preserve evidence, not its units.
+# Two codes adding up to a third must not turn them into prices.
+_POSITIONAL = re.compile(r"^Column [A-Z]{1,3}: ")
 # How far a total may be from the sum of what is above it, for each number added: what is lost when
 # each was rounded to a cent.
 ROUNDED_BY = 0.006
@@ -89,7 +92,7 @@ def _rows(text: str) -> list[dict]:
     with no column's name before it has "" for one."""
     rows = []
     for line in text.split("\n"):
-        if not line.strip() or line.endswith("..."):
+        if not line.strip() or line.endswith("...") or _POSITIONAL.match(line):
             continue
         row: dict = {}
         for cell in line.split("; "):
@@ -151,7 +154,8 @@ def _named_rows(found: list) -> list:
     lines: list = []
     for passage in found:
         lines += [(passage.heading, line) for line in passage.text.split("\n")
-                  if line.strip() and not line.endswith("...") and (passage.heading, line) not in lines]
+                  if line.strip() and not line.endswith("...") and not _POSITIONAL.match(line)
+                  and (passage.heading, line) not in lines]
     rows = []
     for heading, line in lines:
         cells = [cell.rpartition(": ") for cell in line.split("; ")]

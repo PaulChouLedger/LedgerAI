@@ -208,10 +208,17 @@ def text_of(its: list, part: dict, conversation: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _way(about: dict):
+    # A sheet's labels can change without changing its bytes or passage count.
+    # Use the layout actually in the index, even during an upgrade or rollback.
+    layout = (about.get("facts") or {}).get("sheet_layout")
+    return f"{MADE_THE_WAY}:sheet:{layout}" if layout else MADE_THE_WAY
+
+
 def new(name: str, about: dict, its: list, conversation: bool = False) -> dict:
     """A map of the document `name`, which is `about` in the index's files and has the passages
     `its`, with its parts cut and nothing written yet."""
-    return {"made_the_way": MADE_THE_WAY, "file": name, "size": about.get("size"), "mtime_ns": about.get("mtime_ns"),
+    return {"made_the_way": _way(about), "file": name, "size": about.get("size"), "mtime_ns": about.get("mtime_ns"),
             "passages": len(its), "parts": [{**part, "about": None} for part in parts_of(its, conversation)],
             "whole": None, "section": None}
 
@@ -226,7 +233,7 @@ def load(data_dir: Path, name: str, about: dict, passages: int) -> Optional[dict
     index has it (`about`, and `passages` of it); None when there is none, or it is of another."""
     try:
         made = json.loads(map_file(data_dir, name).read_text(encoding="utf-8"))
-        if (made["made_the_way"] == MADE_THE_WAY and made["file"] == name and made["passages"] == passages
+        if (made["made_the_way"] == _way(about) and made["file"] == name and made["passages"] == passages
                 and all(made[key] == about.get(key) for key in ("size", "mtime_ns"))
                 and isinstance(made["parts"], list) and made["parts"]
                 and made["parts"][0]["first"] == 0 and made["parts"][-1]["last"] == passages - 1):
@@ -266,9 +273,9 @@ def carried(data_dir: Path, files: dict, passages: list) -> int:
     for file in orphans:
         try:
             was = json.loads(file.read_text(encoding="utf-8"))
-            if was["made_the_way"] != MADE_THE_WAY or was["file"] in files:
+            if was["file"] in files:
                 continue
-            same = [name for name in lacking if count[name] == was["passages"]
+            same = [name for name in lacking if was["made_the_way"] == _way(files[name]) and count[name] == was["passages"]
                     and (files[name].get("size"), files[name].get("mtime_ns")) == (was["size"], was["mtime_ns"])]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue

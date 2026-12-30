@@ -32,6 +32,10 @@ STAGES = (
     ("names", "1"),     # which names it has, and which of all the names are one thing (names.py, entities.py)
 )
 
+# Appended to the parse version only for Excel files. Changing the sheet reader
+# must not send unrelated scans through OCR again.
+SHEET_LAYOUT = "1"
+
 # The stage after which a file can be asked about.
 FOUND_FROM = "embed"
 

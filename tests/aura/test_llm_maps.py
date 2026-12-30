@@ -95,6 +95,21 @@ def test_a_map_is_kept_beside_the_index_and_is_made_when_what_the_whole_is_about
     assert all("paper" not in file.name and file.suffix == ".json" for file in maps.maps_dir(tmp_path).iterdir())
 
 
+def test_workbook_layout_invalidates_a_map_even_at_the_same_passage_count_and_after_a_move(tmp_path):
+    name = "sales.xlsx"
+    before = {"size": 1800, "mtime_ns": 5}
+    after = {**before, "facts": {"sheet_layout": "1"}}
+    old = {**maps.new(name, before, of(name, 14)), "whole": "Old layout."}
+    maps.save(tmp_path, old)
+    assert maps.load(tmp_path, name, after, 14) is None
+    moved = "Work/sales.xlsx"
+    assert maps.made(tmp_path, {moved: after}, of(moved, 14)) == {}
+    current = {**maps.new(name, after, of(name, 14)), "whole": "New layout."}
+    maps.save(tmp_path, current)
+    assert maps.load(tmp_path, name, after, 14) == current
+    assert maps.made(tmp_path, {moved: after}, of(moved, 14))[moved]["whole"] == "New layout."
+
+
 def test_the_map_of_a_document_moved_to_a_folder_goes_with_it(tmp_path):
     """The user, 26 December: documents are moved from one folder to another. Reading a long one through
     again took the Orin NX fourteen minutes."""
