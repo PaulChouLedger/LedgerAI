@@ -330,9 +330,11 @@ def test_a_document_of_twenty_passages_or_fewer_scores_as_it_did(data, ingest, m
     assert search.find(BOILER_SERVICED, most=3, least_score=0.0) == found
 
 
-def test_the_best_passage_of_three_more_documents_close_to_the_best_is_given_too(data, ingest, monkeypatch):
+def test_the_best_passage_of_more_documents_close_to_the_best_is_given_too(data, ingest, monkeypatch):
     """An answer that rests on several records has a place for each: the passages asked for, then
-    the best passage of each other document that scored within 0.1 of the best, three at the most."""
+    the best passage of each other document that scored within 0.1 of the best, OTHER_DOCUMENTS at
+    the most (three here)."""
+    monkeypatch.setattr(library, "OTHER_DOCUMENTS", 3)
     for name in ["march", "april", "may", "june", "july"]:
         put(data, f"{name}.txt", f"Boiler\n\nThe boiler was serviced in {name.capitalize()}.\n")
     put(data, "paint.txt", "Paint\n\nThe boiler cupboard is painted Deep Juniper.\n")

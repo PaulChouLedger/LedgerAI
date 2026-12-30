@@ -64,13 +64,15 @@ SPEAKS_OF_A_FOLDER = re.compile(r"\b(folders?|director(y|ies))\b", re.IGNORECASE
 SHORT_DOCUMENT = 20
 LONG_DOCUMENT_LESS = 0.02
 # ... and so many times the passages asked for are looked at, so that a short one a long one's many
-# pushed out is among them.
-LOOKS_AT = 4
+# pushed out is among them (with 4, the few looked at were a long one's, and nine more documents found
+# two more of the 174).
+LOOKS_AT = 10
 # The best passage of so many documents that came after those asked for, within OTHERS_WITHIN of the best
 # of them, is given with them: an answer that rests on several records has a place for each (on the
-# case file, 18 of those 55 questions were given every document theirs rest on, where 9 were without;
-# the household's questions 0.4 passages more). 0: none.
-OTHER_DOCUMENTS = 3
+# case file, 28 of those 55 questions were given every document theirs rest on and 68% of those
+# documents, where 9 and 45% were without; the household's questions 0.4 passages more; more than nine
+# found none more). 0: none.
+OTHER_DOCUMENTS = 9
 OTHERS_WITHIN = 0.1
 # A word with a hyphen in it, standing alone: "M-2057", "INV-1204-2" (not "M-2057" in "M-20571" or "XM-2057").
 HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
