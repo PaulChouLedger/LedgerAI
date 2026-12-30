@@ -24,6 +24,7 @@ of them is new is given to the embedding model.
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -53,6 +54,24 @@ def as_listed(documents: api.Documents) -> tuple[dict, list]:
 
 
 SPEAKS_OF_A_FOLDER = re.compile(r"\b(folders?|director(y|ies))\b", re.IGNORECASE)
+# A document is found by its best passage, and one of many passages has as many chances to score high
+# as it has passages: a long one that tells again what others record (a chronology, a deposition, a
+# statement of the case) took the places of the records themselves. On the case file of 29 December
+# (108 files) the 55 questions of several documents were given 33% of the documents their answers
+# rest on, with the chronology above one of them in 36. So a passage of a document of more than
+# SHORT_DOCUMENT passages scores LONG_DOCUMENT_LESS times the logarithm of how many times longer it
+# is: one of 150 passages 0.04 less. 0: as until then.
+SHORT_DOCUMENT = 20
+LONG_DOCUMENT_LESS = 0.02
+# ... and so many times the passages asked for are looked at, so that a short one a long one's many
+# pushed out is among them.
+LOOKS_AT = 4
+# The best passage of so many documents that came after those asked for, within OTHERS_WITHIN of the best
+# of them, is given with them: an answer that rests on several records has a place for each (on the
+# case file, 18 of those 55 questions were given every document theirs rest on, where 9 were without;
+# the household's questions 0.4 passages more). 0: none.
+OTHER_DOCUMENTS = 3
+OTHERS_WITHIN = 0.1
 # A word with a hyphen in it, standing alone: "M-2057", "INV-1204-2" (not "M-2057" in "M-20571" or "XM-2057").
 HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 
@@ -218,14 +237,19 @@ class Search:
         and shuts nothing out."""
         if not self._current():
             return []
-        found = self._documents.by_meaning(question, most, least_score)
+        if LONG_DOCUMENT_LESS:
+            found = sorted(self._for_its_length(self._documents.by_meaning(question, LOOKS_AT * most, least_score), least_score),
+                           key=lambda one: -one.score)
+            found, after = found[:most], found[most:]
+        else:
+            found, after = self._documents.by_meaning(question, most, least_score), []
         every = self._written(question)
         written = sorted((one for one in every if one.score >= least_score), key=lambda one: -one.score)
         folder = next((one for one in written if one.file.startswith(about.FOLDER_FILE)), None)
         found += [one for one in written if not one.file.startswith(about.FOLDER_FILE)] + [folder] * (folder is not None)
         found = sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
         if folder is None or not found or found[0] is not folder:
-            return found
+            return found + self._other_documents(found, after)
         # "What's in my Kestrel folder?" is led by "the folder Kestrel/Brakes", whose passage has its
         # parent's name in its path: of the folders it names by their own names, the longest name leads,
         # when it speaks of a folder ("Which invoices are unpaid, and for which clients?" names "Clients")
@@ -246,6 +270,30 @@ class Search:
             best_of_each.setdefault(one.file, one)
         spread = [*best_of_each.values(), *(one for one in theirs if one not in best_of_each.values())][:most - 1 - (outside is not None)]
         return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread] + [outside] * (outside is not None)
+
+    def _other_documents(self, found: list[Found], after: list[Found]) -> list[Found]:
+        """Of `after`, the passages that came after `found`, the best of each document `found` has none
+        of, OTHER_DOCUMENTS at the most, within OTHERS_WITHIN of the best of `found`."""
+        files, others = {one.file for one in found}, []
+        for one in after:
+            if len(others) == OTHER_DOCUMENTS or not found or one.score < found[0].score - OTHERS_WITHIN:
+                break
+            if one.file not in files:
+                files.add(one.file)
+                others.append(one)
+        return others
+
+    def _for_its_length(self, found: list[Found], least_score: float) -> list[Found]:
+        """`found`, each scored as its document's length has it (LONG_DOCUMENT_LESS), and without
+        those that then score under `least_score`."""
+        scored = []
+        for one in found:
+            passages = len(self._of.get(one.file, ()))
+            if passages > SHORT_DOCUMENT:
+                one = dataclasses.replace(one, score=one.score - LONG_DOCUMENT_LESS * math.log(passages / SHORT_DOCUMENT))
+            if one.score >= least_score:
+                scored.append(one)
+        return scored
 
     def having(self, token: str, most: int) -> list[Found]:
         """Of `most` documents at the most, the first passage that has `token` as it is written,

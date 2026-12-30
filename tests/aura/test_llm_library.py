@@ -11,6 +11,7 @@ Run:  .venv/bin/python -m pytest tests/aura/test_llm_library.py -q
 """
 
 import inspect
+import math
 import re
 import types
 
@@ -286,6 +287,70 @@ def test_a_paragraph_begins_with_its_whole_first_sentence_where_a_passage_has_it
     store.documents.note(db, document.id, state=READY)
     db.close()
     assert search_of(data).begins("northwind.pdf", "The team") == [(1, 4, "Eve Hale sells."), (2, 1, long)]
+
+
+BOILER = "Boiler\n\nThe boiler was serviced by Dev Okafor in March.\n"
+BOILER_SERVICED = "when was the boiler serviced"
+
+
+def ledger(rows: int) -> str:
+    """A document of `rows` passages that have nothing of the boiler, and the boiler's last."""
+    return "".join(f"Row {number}\n\nEntry {number} of the {word} ledger.\n\n"
+                   for number, word in zip(range(1, rows + 1), ["kitchen", "garden", "garage"] * rows)) + BOILER
+
+
+def test_a_passage_of_a_long_document_scores_less_by_how_many_times_longer_it_is(data, ingest, monkeypatch):
+    """A document is found by its best passage, so one of many passages had more chances to come
+    first: a chronology that tells again what the records say took their places."""
+    put(data, "chronology.txt", ledger(99))
+    put(data, "service_record.txt", BOILER)
+    ingest.sync()
+    search = search_of(data)
+    assert search.how_many_of("chronology.txt") == 100
+    monkeypatch.setattr(library, "LONG_DOCUMENT_LESS", 0)
+    was = search.find(BOILER_SERVICED, most=2, least_score=0.0)
+    assert [one.file for one in was] == ["chronology.txt", "service_record.txt"], "the same passage, a little closer in the long one"
+    alike = {one.file: one.score for one in was}
+    monkeypatch.setattr(library, "LONG_DOCUMENT_LESS", 0.02)
+    found = search.find(BOILER_SERVICED, most=2, least_score=0.0)
+    assert [one.file for one in found] == ["service_record.txt", "chronology.txt"]
+    assert found[0].score == pytest.approx(alike["service_record.txt"])
+    assert found[1].score == pytest.approx(alike["chronology.txt"] - 0.02 * math.log(100 / 20))
+    assert search.find(BOILER_SERVICED, most=2, least_score=found[0].score - 0.001) == [found[0]], \
+        "a passage the length takes under the least score is not given"
+
+
+def test_a_document_of_twenty_passages_or_fewer_scores_as_it_did(data, ingest, monkeypatch):
+    put(data, "ledger.txt", ledger(19))
+    ingest.sync()
+    search = search_of(data)
+    assert search.how_many_of("ledger.txt") == 20
+    found = search.find(BOILER_SERVICED, most=3, least_score=0.0)
+    monkeypatch.setattr(library, "LONG_DOCUMENT_LESS", 0)
+    assert search.find(BOILER_SERVICED, most=3, least_score=0.0) == found
+
+
+def test_the_best_passage_of_three_more_documents_close_to_the_best_is_given_too(data, ingest, monkeypatch):
+    """An answer that rests on several records has a place for each: the passages asked for, then
+    the best passage of each other document that scored within 0.1 of the best, three at the most."""
+    for name in ["march", "april", "may", "june", "july"]:
+        put(data, f"{name}.txt", f"Boiler\n\nThe boiler was serviced in {name.capitalize()}.\n")
+    put(data, "paint.txt", "Paint\n\nThe boiler cupboard is painted Deep Juniper.\n")
+    ingest.sync()
+    search = search_of(data)
+    every = search.find(BOILER_SERVICED, most=99, least_score=0.0)
+    found = search.find(BOILER_SERVICED, most=1, least_score=0.0)
+    assert found[0] == every[0]
+    others = found[1:]
+    assert len(others) == 3 and len({one.file for one in found}) == 4, "one passage of each document, three more"
+    assert all(one.score >= found[0].score - 0.1 for one in others)
+    assert "paint.txt" not in {one.file for one in found}
+    assert every[0].score - next(one for one in every if one.file == "paint.txt").score > 0.1, "the test's own premise"
+    monkeypatch.setattr(library, "OTHER_DOCUMENTS", 0)
+    assert search.find(BOILER_SERVICED, most=1, least_score=0.0) == found[:1]
+    monkeypatch.setattr(library, "OTHER_DOCUMENTS", 3)
+    monkeypatch.setattr(library, "LONG_DOCUMENT_LESS", 0)
+    assert search.find(BOILER_SERVICED, most=1, least_score=0.0) == found[:1], "0: as until 29 December"
 
 
 # --- In step with the ingest ------------------------------------------------------------------
