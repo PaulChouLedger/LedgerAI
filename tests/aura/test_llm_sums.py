@@ -82,6 +82,42 @@ def test_whole_numbers_add_up_to_a_whole_number_and_thousands_are_read(sums):
         "[Worked out for you: the totals of One (1,500) and Two ($100) add up to 1600.]"
 
 
+@pytest.mark.parametrize("first,second", [
+    ("€{}", "£{}"), ("{} EUR", "{} GBP"), ("${}", "€{}"), ("{} CAD", "{} USD"),
+])
+def test_unlike_currencies_are_not_added_averaged_or_ranked(sums, first, second):
+    def sheet(heading, item, unit):
+        return under(heading, f"Item: {item}; Total: {unit.format(18)}\nItem: Bag; Total: {unit.format(12)}\n"
+                     f"Total: {unit.format(30)}")
+
+    found = [sheet("Winter", "Boots", first), sheet("Summer", "Shoes", second)]
+    assert sums.line(found) == ""
+    assert sums.sheets("What was the average per period?", found) == sums.SEPARATE_CURRENCIES
+    assert sums.worked_out("How much did the boots and shoes cost?", found) == sums.SEPARATE_CURRENCIES
+    assert sums.of_rows("How much did the bags cost?", found) == ""
+    assert sums.worked_out("When did I buy my shoes?", found) == ""
+
+
+def test_units_on_columns_and_currency_cells_count_but_not_item_names(sums):
+    rows = [under("North", "Item: Brush; Cost (EUR): 2\nItem: Ink; Cost (EUR): 3\nCost (EUR): 5"),
+            under("South", "Item: Brush; Cost: 8; Currency: GBP\nItem: Ink; Cost: 3; Currency: GBP\nCost: 11")]
+    assert sums.worked_out("What's the total cost?", rows) == sums.SEPARATE_CURRENCIES
+    same = [rows[0], under("South", "Item: GBP handbook; Cost: €8\nItem: Ink; Cost: €3\nCost: €11")]
+    assert "together they come to 16" in sums.worked_out("What's the total cost?", same)
+
+
+def test_a_table_without_a_total_cannot_lend_units_across_named_rows(sums):
+    mixed = [under("Trip", "Item: Cab; Total: £8\nItem: Cab; Total: €10\nItem: Bus; Total: €2")]
+    assert sums.of_rows("How much did I pay for cabs?", mixed) == ""
+    assert sums.worked_out("How much did I pay for cabs?", mixed) == sums.SEPARATE_CURRENCIES
+
+
+def test_mixed_prices_do_not_prevent_counting_units(sums):
+    rows = [under("Orders", "Item: Cab; Qty: 2; Total: £8\nItem: Cab; Qty: 3; Total: €10\n"
+                  "Item: Bus; Qty: 1; Total: €2")]
+    assert "5 in all" in sums.worked_out("How many cabs in total?", rows)
+
+
 def test_a_total_may_be_off_by_what_rounding_each_number_lost(sums):
     rows = "\n".join(f"Item: {number}; Total: 0.33" for number in range(3))
     assert sums.totals([under("Thirds", rows + "\nItem: all; Total: 1.00")]) == [("Thirds", "1.00", 1.0)]

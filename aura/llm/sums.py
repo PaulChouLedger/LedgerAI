@@ -47,6 +47,34 @@ ROWS_FROM = 2
 
 WORKED_OUT = "[Worked out for you: the totals of {parts} add up to {whole}.]"
 
+# The arithmetic below works on bare numbers. Never hand the model a sum,
+# average or comparison across explicitly different currencies as a fact.
+SEPARATE_CURRENCIES = ("[The amounts are in different currencies. Give only the original figures in their own "
+                       "currencies. If asked to combine or compare them, say that requires an exchange rate. "
+                       "For an average across currencies, give only that explanation, no numbers.]")
+_CURRENCY = re.compile(r"[$£€¥₹]|(?<![a-z])(?:USD|CAD|AUD|NZD|HKD|SGD|EUR|GBP|JPY|CNY|INR|CHF|MXN|BRL|"
+                       r"SEK|NOK|DKK|PLN|ZAR|KRW|AED|ILS|TWD|THB|PHP|CZK|TRY)(?![a-z])", re.I)
+_SYMBOLS = {"£": "GBP", "€": "EUR", "₹": "INR"}
+
+
+def _mixed_currencies(found: list) -> bool:
+    """Look at numeric cells, their labels and explicit currency columns, not product descriptions.
+    A bare dollar or yen sign does not identify a country, so do not equate it with an ISO code."""
+    units = set()
+    for passage in found:
+        if not _CURRENCY.search(passage.heading) and not _CURRENCY.search(passage.text):
+            continue
+        for line in passage.text.splitlines():
+            for cell in line.split("; "):
+                column, _, value = cell.rpartition(": ")
+                if _number(value) is None and column.lower() not in ("currency", "currency code"):
+                    continue
+                for unit in _CURRENCY.findall(f"{passage.heading} {cell}".upper()):
+                    units.add(_SYMBOLS.get(unit, unit))
+                    if len(units) > 1:
+                        return True
+    return False
+
 
 # What asks how much something came to; its rows that have a word of it are added up (of_rows).
 HOW_MUCH = re.compile(r"\b(how much|costs?|cost us|spen[dt]|paid|pay|total|sum|add(?:s|ed)? up|price)\b", re.IGNORECASE)
@@ -131,7 +159,7 @@ def totals(found: list) -> list[tuple]:
 def line(found: list) -> str:
     """What the model is told of the sum of the totals in `found`, or "" when there are not two."""
     parts = totals(found)
-    if len(parts) < 2:
+    if len(parts) < 2 or _mixed_currencies(found):
         return ""
     whole = sum(total for _heading, _written, total in parts)
     cents = any("." in written for _heading, written, _total in parts)
@@ -186,6 +214,12 @@ def _of_each_part(said: str, rows: list) -> list:
 
 
 def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Optional[dict] = None) -> str:
+    """A row calculation safe to give on its own, outside a workbook summary."""
+    rows = _row_calculation(said, found, whole, of_each)
+    return "" if rows == SEPARATE_CURRENCIES else rows
+
+
+def _row_calculation(said: str, found: list, whole: Optional[float], of_each: Optional[dict]) -> str:
     """What the model is told of the rows of the tables in `found` that have every word of `said` that
     two rows or more have, when `said` asks how much (HOW_MUCH) and they are two or more but not all:
     each by its first cell that is not a number, with its heading and its last number, and their sum.
@@ -209,6 +243,8 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
         asked -= _stems(of_sheet[0])
     but = EXCEPT.search(said)
     if but and whole:
+        if _mixed_currencies(found):
+            return SEPARATE_CURRENCIES
         left_out = {word for word in _stems(but.group(1)) if len(word) >= ROW_WORDS_FROM} - NOT_OF_A_ROW
         left_out = {word for word in left_out if any(word in row[4] for row in rows)}
         out = [row for row in rows if left_out and left_out <= row[4]]
@@ -218,6 +254,8 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
                                   whole=_money(whole - sum(_number(row[2]) for row in out), True))
     amount = AMOUNT.search(said)
     if amount and HOW_MUCH.search(said):
+        if _mixed_currencies(found):
+            return SEPARATE_CURRENCIES
         return _of_an_amount(amount, rows, of_sheet[0] if len(of_sheet) == 1 else "")
     chosen = _of_each_part(said, rows)
     words = {word for word in asked if any(word in row[4] for row in chosen)} if chosen else set()
@@ -240,6 +278,8 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
         parts = [f"{name} ({f'{heading}, ' if heading else ''}{how_many:g})" for heading, name, _written, how_many, _words in chosen]
         return OF_ROWS_MANY.format(count=len(chosen), words=" ".join(sorted(words)), parts=", ".join(parts[:-1]) + " and " + parts[-1],
                                    many=f"{sum(how_many for *_rest, how_many, _words in chosen):g}")
+    if _mixed_currencies(found):
+        return SEPARATE_CURRENCIES
     parts = [named(heading, name, written, how_many) for heading, name, written, how_many, _words in chosen]
     if len(chosen) == 1:
         alone = _number(chosen[0][2])
@@ -317,6 +357,8 @@ def sheets(said: str, found: list) -> str:
     tables = _tables(found)
     if not tables or not ACROSS.search(said):
         return ""
+    if _mixed_currencies(found):
+        return SEPARATE_CURRENCIES
     cents = any("." in table[2][table[3]][1] for table in tables)
     each = []
     for heading, rows, columns, last in tables:
@@ -357,6 +399,10 @@ def worked_out(said: str, found: list) -> str:
     """All that is worked out for `said` of `found`, a workbook's every passage: its sheets (`sheets`)
     and the rows it asks after (`of_rows`), with the share of all of it. Or ""."""
     tables = _tables(found)
-    whole = sum(columns[last][0] for _heading, _rows, columns, last in tables) if tables else None
+    summary = sheets(said, found)
     of_each = {heading: columns[last][0] for heading, _rows, columns, last in tables}
-    return " ".join(part for part in (sheets(said, found), of_rows(said, found, whole, of_each)) if part)
+    whole = sum(of_each.values()) if tables and summary != SEPARATE_CURRENCIES else None
+    rows = _row_calculation(said, found, whole, of_each)
+    if summary == SEPARATE_CURRENCIES and rows == SEPARATE_CURRENCIES:
+        return summary
+    return " ".join(part for part in (summary, rows) if part)

@@ -2200,6 +2200,19 @@ def last_of(messages):
     return without_its_head(messages)[1][-1]["content"]
 
 
+def test_mixed_currencies_keep_the_missing_sheet_without_giving_a_false_sum(rule):
+    march = sheet("March", "Cost: £10\nCost: £20\nCost: £30", 1, 0.65)
+    april = sheet("April", "Cost: €30\nCost: €40\nCost: €70", 4, 0.64)
+    may = sheet("May", "Cost: €30\nCost: €50\nCost: €80", 7, 0.51)
+    engine = engine_with(rule, Model(), [march, april])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    assert engine.find("What did I spend?", []) == [march, april, may]
+    list(engine.reply("What did I spend?", []))
+    said = last_of(engine._llm.asked[-1][0])
+    assert "Cost: €80" in said and "180" not in said
+    assert said.count(rule.sums.SEPARATE_CURRENCIES) == 1
+
+
 def test_the_sum_of_a_whole_documents_totals_is_worked_out_for_the_model(rule, capsys):
     """Told to give each total as written and never to add up, the 4B added up: "$3,338.41" and
     "$3,938.41" for 1154.91, 852.15 and 2731."""

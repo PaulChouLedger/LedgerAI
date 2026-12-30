@@ -2441,8 +2441,8 @@ class LLMEngine:
 
     def _the_rest(self, asked: str, found: list[Found]) -> list[Found]:
         """The passages that `found` lacks of the document its best passage is of, when that document
-        is short, MOST_OF_IT of it or more was found, and its tables have totals that add up
-        (llm/sums.py): the sum she is given is then of all of it. "What did I spend?" found three of a
+        is short, MOST_OF_IT of it or more was found, and at least two tables have totals.
+        Keep every sheet even when the currencies differ and no sum is safe. "What did I spend?" found three of a
         workbook's four pieces, and the total she gave was of two sheets of three. (Given to every
         question that found most of a short document, a quarter of the household's questions had a
         tenth more to read, for nothing.)"""
@@ -2452,7 +2452,7 @@ class LLMEngine:
         whole = self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO)
         have = {(passage.file, passage.text) for passage in found}
         rest = [passage for passage in whole if (passage.file, passage.text) not in have]
-        return rest if rest and len(whole) - len(rest) >= max(2, MOST_OF_IT * len(whole)) and sums.line(whole) else []
+        return rest if rest and len(whole) - len(rest) >= max(2, MOST_OF_IT * len(whole)) and len(sums.totals(whole)) >= 2 else []
 
     def _counted(self, found: list[Found], said: str = "") -> str:
         """What the ingest counted of the documents that the passages in `found` are of (COUNTED), a
