@@ -1054,6 +1054,35 @@ START_BROAD = ("[I am asking for an overview: start broad. Say which parts or ti
                "out single items and reference numbers, such as invoice or order numbers: I will ask for them if I want "
                "them. Do not add numbers up yourself, and do not end with what the documents do not have.]")
 
+# What the model is told with the passages when it is asked what the records establish
+# (WHAT_THEY_ESTABLISH: what evidence there is for a thing, whether they prove or establish it, what
+# they show or say of it, what is known of it and what is unproven) and the passages are of more
+# than one document: to take them record by record. The instructions ask for each side of such a
+# thing and what the documents do not establish, and she still answered in two sentences, which have
+# room for two of the four or five things such an answer rests on. On the case file of 29 December,
+# with the same passages, the 9B, and two blind readers with a third where they differed: of the 19
+# such questions among its 40 hard ones she gave 33 of the 68 things a right answer must have, in
+# 63 tokens, and with this 47, in 128; ten answers had more of them and none fewer, 16 of the 19
+# were sound either way (two more, two fewer), and seven were whole and sound where three had been.
+# Said with every question that came with passages, the other 21 gave 48 of their 74 where they had
+# given 43, at more than twice the length and with one answer fewer sound, and what asks for one
+# thing would be answered in five sentences as well: so it is said only to what asks so. A word of
+# the name of a document the question names does not count ("the key takeaway of the Digital
+# Evidence Forensic Note"). None: not told.
+WHAT_THEY_ESTABLISH = re.compile(r"\b(evidence|prove[sn]?|proved|unproven|conclusive(ly)?|establish(es)?"
+                                 r"|(records?|documents|files|papers) (show|say|tell)|known about)\b", re.IGNORECASE)
+RECORD_BY_RECORD = ("[I am asking what my records establish. First the answer in a few words. Then what each record that "
+                    "bears on it says, one short sentence each: name it by what it is, such as the agreement, the ledger or "
+                    "her interview, and give its figures, dates and periods whole. Last, what they leave open or do not "
+                    "have. Four sentences, five at the most, and nothing twice.]")
+
+
+def asks_what_they_establish(said: str, files) -> bool:
+    """Whether `said` asks what the documents establish (WHAT_THEY_ESTABLISH), in words that are not
+    of the name of a document it names, of `files`."""
+    named = named_document(said, files) if BY_ITS_NAME else None
+    return bool(WHAT_THEY_ESTABLISH.search(without_its_name(said, named) if named else said))
+
 # What asks what a document is as a whole (THE_WHOLE_OF_IT: a summary or an overview of it, what it is
 # about, its main points) is answered from the document's map, where it has one (llm/maps.py; a long
 # document and a conversation, read through when it arrived): what it is about and the notes on each of its
@@ -2665,6 +2694,12 @@ class LLMEngine:
         broad = START_BROAD if START_BROAD is not None and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
         if broad:
             print("[llm_engine] She was told to start broad")
+        # ... and to take them record by record, when it asks what they establish and they are of several
+        by_record = RECORD_BY_RECORD if (RECORD_BY_RECORD is not None and not broad and not self.thinks_with
+                                         and len({passage.file for passage in of_documents}) > 1
+                                         and asks_what_they_establish(prompt, self._search.files())) else ""
+        if by_record:
+            print("[llm_engine] She was told to take them record by record")
         its_month = that_month_without_its_year(prompt, of_documents)
         if its_month:
             print("[llm_engine] She was told that the passages name the month that was asked about, without its year")
@@ -2706,7 +2741,7 @@ class LLMEngine:
                 currency = CURRENCY_SOURCE
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, currency, counted, broad, no_such_time, its_month,
-                                                                 goes_on_from, judge) if part),
+                                                                 goes_on_from, judge, by_record) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out

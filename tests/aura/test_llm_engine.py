@@ -2457,6 +2457,81 @@ def test_none_of_it_is_in_the_instructions(engine_module):
         assert words not in engine_module.INSTRUCTIONS
 
 
+def records_of_a_loan():
+    """Three records that bear on one loan, each of a document of its own."""
+    return [passage("The agreement finances 18,000 over 24 months.", file="Financing Agreement.pdf", score=0.71),
+            passage("Payments of 7,200 were made through December 2019.", file="Payment Ledger.pdf", score=0.68),
+            passage("He does not recall being given a schedule of payments.", file="Interview.pdf", score=0.66)]
+
+
+def test_asked_what_the_records_establish_she_is_told_to_take_them_record_by_record(rule, capsys):
+    """The case file of 29 December: asked what the records show of a loan she gave two sentences, the
+    sum and what was paid, where the agreement's term, the rate that cannot be read and the schedule
+    that is missing were in front of her too."""
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply("What do the records show about the loan?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert rule.RECORD_BY_RECORD in said
+    assert said.index("He does not recall") < said.index(rule.RECORD_BY_RECORD) < said.index("[My question is:")
+    for words in ("First the answer in a few words", "what each record that bears on it says", "name it by what it is",
+                  "its figures, dates and periods whole", "what they leave open or do not have", "five at the most"):
+        assert words in rule.RECORD_BY_RECORD
+    assert "[llm_engine] She was told to take them record by record" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said, told", [
+    ("What evidence supports the claim that the loan was repaid?", True),
+    ("Does the current record conclusively establish what he owes?", True),
+    ("Which documents establish the loan and what was paid on it?", True),
+    ("What is known about the loan, and what remains unproven?", True),
+    ("Is it proven that he was given a schedule?", True),
+    ("What do my documents say about the loan?", True),
+    ("How much was the loan?", False),                  # one thing: answered as before
+    ("Who signed the agreement?", False),
+    ("When was the company established?", False),       # "established" is no question of what is established
+    ("Where is my proof of insurance?", False),
+    ("Which documents do I have?", False),
+    ("Summarize the loan.", False),                     # a summary starts broad
+])
+def test_only_what_asks_what_they_establish_is_told_so(rule, said, told):
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply(said, []))
+    assert (rule.RECORD_BY_RECORD in last_of(engine._llm.asked[0][0])) is told
+
+
+def test_a_word_of_the_name_of_the_document_it_names_does_not_ask_what_they_establish(rule):
+    """"What is the key takeaway of the Digital Evidence Forensic Note?" asks for one document, which has
+    "evidence" in its name."""
+    files = ["Digital Evidence Forensic Note.pdf", "Payment Ledger.pdf"]
+    assert not rule.asks_what_they_establish("What is the key takeaway of the Digital Evidence Forensic Note?", files)
+    assert rule.asks_what_they_establish("What evidence is there in the Payment Ledger?", files)
+    assert rule.asks_what_they_establish("What evidence is there of a payment?", files)
+    assert not rule.asks_what_they_establish("What was paid in December?", files)
+
+
+def test_she_is_not_told_so_of_one_document_nor_with_nothing_found_nor_when_that_is_switched_off(rule, monkeypatch):
+    asked = "What do the records show about the loan?"
+    one = [passage("The agreement finances 18,000 over 24 months.", file="Financing Agreement.pdf", score=0.71),
+           passage("The rate cannot be read in this copy.", file="Financing Agreement.pdf", score=0.66)]
+    engine = engine_with(rule, Model(), one)
+    list(engine.reply(asked, []))
+    assert rule.RECORD_BY_RECORD not in last_of(engine._llm.asked[0][0])
+    engine = engine_with(rule, Model(), [])
+    list(engine.reply(asked, []))
+    assert "record that bears on it" not in last_of(engine._llm.asked[0][0])
+    monkeypatch.setattr(rule, "RECORD_BY_RECORD", None)
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply(asked, []))
+    assert "record that bears on it" not in last_of(engine._llm.asked[0][0])
+
+
+def test_record_by_record_is_not_in_the_instructions(engine_module):
+    """It is said beside the passages of what asks so: in the instructions it would be read with
+    everything said to her, and a yes or no that was whole in two sentences got longer and less sound."""
+    for words in ("record that bears on it", "Four sentences"):
+        assert words not in engine_module.INSTRUCTIONS
+
+
 def test_a_month_that_is_named_without_its_year_is_the_one_he_means(rule, monkeypatch, capsys):
     """His workbook has a sheet "December-January" and no year anywhere. Asked for this month's in
     December 2026 with that sheet before it, the 4B said that December 2026 "is not included", that
