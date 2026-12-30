@@ -52,6 +52,15 @@ def test_the_conversation_is_cleared_when_it_is_over():
     assert told.face.shows()["mode"] == "rest" and turns(told) == []
 
 
+def test_the_conversation_is_cleared_when_she_goes_to_sleep():
+    told = Told()
+    told.question("Who is the plumber?").says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")
+    told.on("sleep.begin")
+    assert told.face.shows()["mode"] == "asleep" and turns(told) == []
+    told.on("sleep.wake")
+    assert turns(told) == [], "woken, she begins a new conversation"
+
+
 def test_a_line_that_is_not_an_answer_begins_anew():
     told = Told()
     told.question("Who is the plumber?").says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")
