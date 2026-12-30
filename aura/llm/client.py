@@ -50,6 +50,7 @@ from llm.filler import filler
 from llm import kept
 from llm.keeps import Keeper
 from llm.reads import reader
+from llm.said import ends_the_conversation
 
 # The turns the model is shown of the conversation so far. Each is a question
 # and its reply. 20 since 28 December, where they were 4 (the user chose it, for a
@@ -237,8 +238,10 @@ class LLMClient:
             first (llm/engine.py, SURE_FROM). Only a question that is given
             passages gets a phrase of looking: the model reads them now, which is the wait. One that
             is given none gets one of the other kind, at once, when the model reads the conversation
-            so far first or a look for Memory has it. Called again with the passages for what she
-            did not know without them: what was said then stands for both."""
+            so far first or a look for Memory has it. None for what ends the conversation: "Give me a
+            moment." before "You're welcome. Goodbye." (the Orin NX, 30 December), where the answer
+            is a word or two and there is nothing to think about. Called again with the passages for
+            what she did not know without them: what was said then stands for both."""
             if found:
                 self.gave_passages = True
             if phrased:
@@ -248,7 +251,7 @@ class LLMClient:
                 asked = llm_engine.as_written if getattr(llm_engine, "as_heard", None) else text
                 if not filler.ask(asked or text, the_phrase):
                     the_plain_phrase("there is no small model to write one")
-            elif history or looked:
+            elif (history or looked) and not ends_the_conversation(text):
                 phrased.append(True)
                 with order:
                     phrase = "" if cancelled.is_set() or too_late.is_set() else filler.thinks()

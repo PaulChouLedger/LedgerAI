@@ -515,6 +515,31 @@ def test_a_reply_given_no_passages_that_reads_the_conversation_so_far_has_a_phra
         in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("said, phrases", [
+    ("Okay, thank you. Bye.", 0), ("No, thank you. That's all.", 0), ("Never mind.", 0),
+    ("Thank you. And of Spain?", 1), ("Why is that?", 1)])
+def test_what_ends_the_conversation_has_no_phrase_and_a_follow_up_has(llm, said, phrases):
+    """The Orin NX, 30 December: "Give me a moment." was said to "Okay, thank you. Bye." after seven turns."""
+    for question in ("What is the capital of France?", "And of Italy?", "And of Norway?"):
+        llm.replies(question, ["Paris."])
+        llm.client.stream_chat(question)
+    llm.events.clear()
+    llm.replies(said, ["You're welcome.", "Goodbye."])
+    llm.client.stream_chat(said)
+    assert len([event for event, _values in llm.events if event == "llm.filler"]) == phrases
+    assert [values["text"] for event, values in llm.events if event == "llm.sentence"] == ["You're welcome.", "Goodbye."]
+
+
+def test_what_ends_the_conversation_has_no_phrase_while_a_look_for_memory_has_the_model(llm):
+    llm.client.keeper._working.acquire()
+    try:
+        llm.replies("Never mind.", ["Okay."])
+        llm.client.stream_chat("Never mind.")
+    finally:
+        llm.client.keeper._working.release()
+    assert "llm.filler" not in llm.names()
+
+
 def test_a_reply_that_waits_for_a_look_for_memory_has_a_phrase_at_once(llm):
     """The look has the model until its next token is written: the first question of a conversation waits for it."""
     llm.client.keeper._working.acquire()
