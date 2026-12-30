@@ -26,18 +26,27 @@ pytestmark = pytest.mark.skipif(not PYTHON.exists(), reason="tools/ui/setup.sh h
 RUN = r'''
 import json, sys, threading, time
 sys.path.insert(0, sys.argv[1])                 # the app's folder, as aura.py has it
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from core.bus import bus
 from screen.screen import Screen
 
 app = QGuiApplication([])
 shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
-hers, his = face.findChild(QObject, "answer"), face.findChild(QObject, "heard")
 seen = {}
 
+def named(name, item=None):
+    """A bubble of the conversation's list, whose rows are found by going through what is drawn."""
+    for child in QQuickItem.childItems(item or face):
+        if child.objectName() == name:
+            return child
+        if (found := named(name, child)) is not None:
+            return found
+
 def look(name, done):
+    hers, his = named("answer"), named("heard")
     seen[name] = {"mode": face.property("mode"), "asked": his.property("shown"),
                   "in her bubble": hers.property("shown") if not hers.property("waiting") else "",
                   "the dots": hers.property("waiting"), "her bubble is there": hers.property("opacity") > 0.99,
@@ -115,7 +124,8 @@ def test_a_sentence_of_the_answer_stays_while_the_next_is_waited_for(seen):
     answer, between = seen["she says the answer"], seen["between two sentences of the answer"]
     assert (answer["mode"], answer["in her bubble"], answer["the dots"]) == ("speaking", ANSWER, False)
     assert (between["mode"], between["in her bubble"], between["the dots"]) == ("thinking", ANSWER, False)
-    assert seen["after"]["in her bubble"] == "That is 40 less than last month." and seen["after"]["mode"] == "after"
+    assert seen["after"]["in her bubble"] == ANSWER + " That is 40 less than last month." and seen["after"]["mode"] == "after", \
+        "the whole of her answer, sentence after sentence (the user, 30 December)"
 
 
 def test_a_question_with_no_phrase_is_shown_as_it_was():

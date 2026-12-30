@@ -736,7 +736,7 @@ Item {
                 width: conversation.width; height: bubble.height
                 SpeechBubble {
                     id: bubble
-                    objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "said before"
+                    objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "before"
                     backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
                     followsMovement: true
                     words: turn.says; keepsTheEnd: false

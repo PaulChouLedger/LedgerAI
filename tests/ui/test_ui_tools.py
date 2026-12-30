@@ -152,10 +152,26 @@ def a_copy(tmp_path):
 INSIDE_THE_RING = 448       # the ring of light at its thickest: its inner edge, from the middle of the face
 
 
+def conversed(shows):
+    """`heard` and `answer` given as the face's were, made into the list of turns the face draws (face.py's
+    `turns`), after the turns given `before`: his bubble while he is heard or once his words are written, hers
+    while she works on the answer or once she has words."""
+    shows = dict(shows)
+    before = shows.pop("before", [])
+    mode, heard, answer = shows.get("mode", "rest"), shows.get("heard", ""), shows.get("answer", "")
+    if before or heard or answer or mode in ("listening", "thinking"):
+        now = ([{"who": "user", "says": heard}] if mode == "listening" or heard else []) + \
+              ([{"who": "aura", "says": answer}] if mode == "thinking" or answer else [])
+        shows["turns"] = json.dumps(list(before) + now)
+    return shows
+
+
 def drawn(tmp_path, **shows):
-    """Draw the face showing `shows`. Returns where look.py found each piece of glass, name -> (x, y, width,
-    height), and the words each bubble shows (of the volume, the level it shows). Whatever it shows, nothing
-    written and no glass may reach the ring: look.py fails it otherwise."""
+    """Draw the face showing `shows` (with its conversation as `conversed` makes it). Returns where look.py
+    found each piece of glass, name -> (x, y, width, height), and the words each bubble shows (of the volume,
+    the level it shows). Whatever it shows, nothing written and no glass may reach the ring: look.py fails it
+    otherwise."""
+    shows = conversed(shows)
     result = look(FACE, "--picture", tmp_path / "face.png", "--within", INSIDE_THE_RING,
                   *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1118,18 +1134,20 @@ ANSWERED = {
     "one word with no end": "Supercalifragilisticexpialidocious" * 12,
 }
 ROOM = (318, 724)       # the conversation's room on the face, from under the date to above the controls
+LIST = (160, 920)       # and across: a bubble cut at the list's edge stays inside the ring there
 
 
 def stays_on_the_face(found):
-    """Each bubble inside the ring of light at its thickest (as drawn, its inner edge is then 448 from the
-    middle of the screen; a bubble's corners are rounded, 56), inside the conversation's room, and one under
-    the other."""
+    """Each bubble of the turn now as wide as a bubble may be, inside the conversation's room across and with
+    its newest words in it, and his above hers. (Of a bubble that reaches out of the room the list shows what
+    is inside it; look.py holds what is seen of it inside the ring.)"""
     for name in {"heard", "answer"} & set(found):
         left, top, w, h = found[name]
         assert w <= 716 and h >= 112, name
-        assert ROOM[0] <= top and top + h <= ROOM[1] < found["mute"][1], (name, found[name])
-        for rounding in ((left + 56, top + 56), (left + w - 56, top + 56), (left + 56, top + h - 56), (left + w - 56, top + h - 56)):
-            assert math.dist(rounding, (540, 540)) + 56 < 448, (name, found[name])
+        assert LIST[0] <= left and left + w <= LIST[1], (name, found[name])
+        assert top < ROOM[1] and top + h > ROOM[0], ("it is in the room", name, found[name])
+    if "answer" in found:
+        assert found["answer"][1] + found["answer"][3] <= ROOM[1] < found["mute"][1], "her newest words are in view"
     if {"heard", "answer"} <= set(found):
         assert found["heard"][1] + found["heard"][3] < found["answer"][1]
 
@@ -1138,8 +1156,7 @@ def stays_on_the_face(found):
 @pytest.mark.parametrize("said", SAID.values(), ids=SAID.keys())
 def test_the_bubble_for_what_was_said_stays_on_the_face_whatever_was_said(tmp_path, said):
     found, _ = drawn(tmp_path, mode="thinking", heard=said)         # Aura's bubble under it, with its dots
-    assert {"heard", "answer"} <= set(found)
-    assert found["heard"][3] <= 250, "the bubble's own limit"
+    assert "answer" in found
     stays_on_the_face(found)
 
 
@@ -1148,17 +1165,15 @@ def test_the_bubble_for_what_was_said_stays_on_the_face_whatever_was_said(tmp_pa
 @pytest.mark.parametrize("answer", ANSWERED.values(), ids=ANSWERED.keys())
 def test_both_bubbles_stay_on_the_face_whatever_is_said_and_answered(tmp_path, said, answer):
     found, _ = drawn(tmp_path, mode="speaking", heard=SAID[said], answer=answer)
-    assert {"heard", "answer"} <= set(found)
+    assert "answer" in found
     stays_on_the_face(found)
-    assert found["heard"][3] <= 142, "once Aura has words, what the user said is held to two lines"
-    assert found["answer"][3] >= 112
 
 
 @needs_the_environment
-def test_auras_bubble_alone_has_the_whole_room_and_stays_on_the_face(tmp_path):
+def test_auras_bubble_alone_begins_at_the_top_of_the_room_and_stays_on_the_face(tmp_path):
     for answer in ANSWERED.values():
         found, _ = drawn(tmp_path, mode="speaking", answer=answer)
-        assert "heard" not in found and found["answer"][1] == ROOM[0]
+        assert "heard" not in found and found["answer"][1] <= ROOM[0] + 1
         stays_on_the_face(found)
 
 
@@ -1168,10 +1183,10 @@ def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
                                      for name in ("a word", "a question", "a long question"))
     assert word[2] < question[2] < long_question[2], "wider for more words"
     assert word[3] == question[3] < long_question[3], "one line, one line, more lines"
-    assert word[0] == question[0] == long_question[0] == 130, "it begins at the left and grows to the right"
+    assert word[0] == question[0] == long_question[0] == LIST[0], "it begins at the left and grows to the right"
     # Aura's is on the right: its right edge stays where it is, as far from the middle as the other's left edge.
     short, sentence = (drawn(tmp_path, mode="speaking", answer=ANSWERED[name])[0]["answer"] for name in ("a word", "a sentence"))
-    assert short[0] + short[2] == sentence[0] + sentence[2] == 950 and short[2] < sentence[2] and short[3] < sentence[3]
+    assert short[0] + short[2] == sentence[0] + sentence[2] == LIST[1] and short[2] < sentence[2] and short[3] < sentence[3]
 
 
 @needs_the_environment
@@ -1183,54 +1198,26 @@ def test_before_the_words_come_a_bubble_shows_its_dots_and_is_small(tmp_path):
 
 
 @needs_the_environment
-@pytest.mark.parametrize("name", ["a word", "a question", "a long question"])
-def test_words_that_fit_the_bubble_are_shown_whole(tmp_path, name):
-    assert drawn(tmp_path, mode="listening", heard=SAID[name])[1]["heard"] == SAID[name]
-    # Also in the two lines it is held to once Aura has words of her own.
-    assert drawn(tmp_path, mode="speaking", heard=SAID[name], answer=ANSWER)[1] == {"heard": SAID[name], "answer": ANSWER}
+@pytest.mark.parametrize("said", SAID.keys())
+def test_whatever_is_said_it_is_shown_whole(tmp_path, said):
+    """Nothing is cut (the user, 30 December: "conversation bubbles get cut off"): a bubble is as tall as its
+    words, and the list scrolls."""
+    assert drawn(tmp_path, mode="listening", heard=SAID[said])[1]["heard"] == SAID[said]
+    assert drawn(tmp_path, mode="speaking", heard=QUESTION, answer=ANSWERED.get(said, SAID[said]))[1]["answer"] == \
+        ANSWERED.get(said, SAID[said])
 
 
 @needs_the_environment
-@pytest.mark.parametrize("name", ["a word", "a sentence", "a long sentence"])
-def test_an_answer_that_fits_auras_bubble_is_shown_whole(tmp_path, name):
-    assert drawn(tmp_path, mode="speaking", heard=SAID["a long question"], answer=ANSWERED[name])[1]["answer"] == ANSWERED[name]
-
-
-@needs_the_environment
-def test_of_too_many_words_the_bubble_shows_the_latest(tmp_path):
-    """What was said last is what the user is waiting to see, so the beginning is what is left out."""
-    said = SAID["far too much"]
-    words = drawn(tmp_path, mode="listening", heard=said)[1]["heard"]
-    assert words.startswith("\u2026") and words.endswith("and what it costs.")
-    kept = words[1:]
-    assert said.endswith(" " + kept), "it begins with a whole word"
-    assert len(kept) > len(said) / 2, "and leaves out no more than it must: most of this fits"
-    # More words still, and the end is still what is shown.
-    longer = drawn(tmp_path, mode="listening", heard="Good morning. " * 30 + said)[1]["heard"]
-    assert longer.startswith("\u2026") and longer.endswith("and what it costs.") and "Good morning" not in longer
-    # In the two lines it has beside an answer, less of it, and still its end.
-    beside = drawn(tmp_path, mode="speaking", heard=said, answer=ANSWER)[1]["heard"]
-    assert beside.startswith("\u2026") and said.endswith(" " + beside[1:]) and 40 < len(beside) < len(words)
-
-
-@needs_the_environment
-def test_of_an_answer_too_long_for_her_bubble_the_beginning_is_shown(tmp_path):
-    """A sentence Aura is saying is read from its beginning, so its end is what is left out."""
-    answer = ANSWERED["far too much"]
-    words = drawn(tmp_path, mode="speaking", heard=QUESTION, answer=answer)[1]["answer"]
-    assert words.endswith("\u2026") and len(words) > len(answer) / 3
-    kept = words[:-1]
-    assert answer.startswith(kept + " "), "it ends with a whole word"
-    # And one word with no end is shown up to where it fits.
-    endless = drawn(tmp_path, mode="speaking", heard=QUESTION, answer=SAID["one word with no end"])[1]["answer"]
-    assert endless.endswith("\u2026") and SAID["one word with no end"].startswith(endless[:-1]) and len(endless) > 100
-
-
-@needs_the_environment
-def test_one_word_too_long_for_the_bubble_is_shown_from_where_it_fits(tmp_path):
-    said = SAID["one word with no end"]
-    words = drawn(tmp_path, mode="listening", heard=said)[1]["heard"]
-    assert words.startswith("\u2026") and said.endswith(words[1:]) and len(words) > 150
+def test_the_turns_before_stay_above_and_the_newest_is_in_view(tmp_path):
+    before = [{"who": "user", "says": QUESTION}, {"who": "aura", "says": ANSWERED["far too much"]},
+              {"who": "user", "says": SAID["a long question"]}, {"who": "aura", "says": ANSWERED["a long sentence"]}]
+    found, words = drawn(tmp_path, mode="listening", before=before)
+    assert words["heard"] == "" and found["heard"][1] + found["heard"][3] <= ROOM[1], "his dots, at the bottom, in view"
+    assert "before" in found, "a bubble of a turn before is seen above it"
+    assert found["before"][1] < found["heard"][1]
+    found, words = drawn(tmp_path, mode="speaking", heard="And on Saturdays?", answer=ANSWER, before=before)
+    assert words == {"heard": "And on Saturdays?", "answer": ANSWER}
+    stays_on_the_face(found)
 
 
 @needs_the_environment

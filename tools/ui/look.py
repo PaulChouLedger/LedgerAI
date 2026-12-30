@@ -191,6 +191,60 @@ def main() -> int:
             item = item.parentItem()
         return True
 
+    def everything() -> "list[QQuickItem]":
+        """Every item of the scene. (The rows of a list are not the scene's children but are drawn in it, so
+        they are found by going through what is drawn as well.)"""
+        found, ids = [], set()
+        def add(item):
+            if id(item) not in ids:
+                ids.add(id(item)); found.append(item)
+        for item in root.findChildren(QQuickItem):
+            add(item)
+        stack = [root]
+        while stack:
+            item = stack.pop()
+            for child in item.childItems():
+                add(child); stack.append(child)
+        return found
+
+    def in_sight(item) -> "tuple[float, float, float, float] | None":
+        """The part of an item that whatever clips it lets be seen, in the item's own terms (left, top, right,
+        bottom), or None when none of it is. (What clips stands square to what it clips: a list and its rows.)"""
+        left, top, right, bottom = 0.0, 0.0, item.width(), item.height()
+        clipped = item.parentItem()
+        while clipped is not None:
+            if clipped.clip():
+                there = item.mapFromItem(clipped, QPointF(0, 0))
+                left, top = max(left, there.x()), max(top, there.y())
+                right, bottom = min(right, there.x() + clipped.width()), min(bottom, there.y() + clipped.height())
+            clipped = clipped.parentItem()
+        return (left, top, right, bottom) if right > left and bottom > top else None
+
+    def well_in_sight(item) -> bool:
+        """Enough of it is seen to tell it was drawn: a sliver at the edge of a list is not."""
+        sight = in_sight(item)
+        return sight is not None and min(sight[2] - sight[0], sight[3] - sight[1]) >= 24
+
+    def glass_reach(item) -> "float | None":
+        """How far from the middle the part of a piece of glass that is seen reaches: a corner of it that is cut
+        off by what clips it is square there."""
+        sight = in_sight(item)
+        if sight is None:
+            return None
+        left, top, right, bottom = sight
+        whole = (left, top, right, bottom) == (0.0, 0.0, item.width(), item.height())
+        if whole:
+            return reach(item, 0, 0, item.width(), item.height(), item.property("radius") or 0)
+        middle = QPointF(root.property("width") / 2, root.property("height") / 2)
+        rounding = min(item.property("radius") or 0, (right - left) / 2, (bottom - top) / 2)
+        furthest = 0.0
+        for x, y, dx, dy in ((left, top, 1, 1), (right, top, -1, 1), (left, bottom, 1, -1), (right, bottom, -1, -1)):
+            cut = not (x in (0.0, item.width()) and y in (0.0, item.height()))
+            r = 0.0 if cut else rounding
+            at = item.mapToItem(root, QPointF(x + dx * r, y + dy * r)) - middle
+            furthest = max(furthest, (at.x() ** 2 + at.y() ** 2) ** 0.5 + r)
+        return furthest
+
     def reach(item, x, y, w, h, rounding=0.0) -> float:
         """How far from the middle of the scene the part of an item from (x, y) that is w by h reaches,
         with corners rounded so."""
@@ -208,7 +262,7 @@ def main() -> int:
         Of one line it is from the top of its ink to the bottom; of several, the lines as they are set, which
         is a little more."""
         found = []
-        for item in root.findChildren(QQuickItem):
+        for item in everything():
             if not seen(item):
                 continue
             text, wide, high = item.property("text"), item.property("contentWidth"), item.property("contentHeight")
@@ -218,22 +272,19 @@ def main() -> int:
                 # (PySide has no way to hand over the alignment itself; QML says it as a number.)
                 aligned = QQmlExpression(qmlContext(item), item, "effectiveHorizontalAlignment + 0").evaluate()[0]
                 x = room / 2 if aligned == int(Qt.AlignHCenter) else room if aligned == int(Qt.AlignRight) else 0
-                # What a list has scrolled out of sight is not drawn: only what is inside whatever clips it.
-                clipped, inside = item.parentItem(), True
-                while clipped is not None and inside:
-                    if clipped.clip():
-                        top = item.mapToItem(clipped, QPointF(0, 0)).y()
-                        inside = top + high > 0 and top < clipped.height()
-                    clipped = clipped.parentItem()
                 top = 0.0
                 if item.property("lineCount") == 1 and item.property("baselineOffset") is not None:
                     ink = QFontMetricsF(item.property("font")).tightBoundingRect(text)
                     top = max(0.0, item.property("baselineOffset") + ink.top())
                     high = min(high, item.property("baselineOffset") + ink.bottom()) - top
-                if inside:
-                    found.append((f"{text.splitlines()[0][:40]!r}", reach(item, x, top, wide, high)))
-            elif item.property("shaderStatus") is not None:
-                found.append((f"the glass {item.objectName() or '?'}", reach(item, 0, 0, item.width(), item.height(), item.property("radius") or 0)))
+                # What a list has scrolled out of sight is not drawn: only what is inside whatever clips it.
+                sight = in_sight(item) or (0.0, 0.0, 0.0, 0.0)
+                left, right = max(x, sight[0]), min(x + wide, sight[2])
+                upper, lower = max(top, sight[1]), min(top + high, sight[3])
+                if right > left and lower > upper:
+                    found.append((f"{text.splitlines()[0][:40]!r}", reach(item, left, upper, right - left, lower - upper)))
+            elif item.property("shaderStatus") is not None and (far := glass_reach(item)) is not None:
+                found.append((f"the glass {item.objectName() or '?'}", far))
         return found
 
     def the_glass_was_drawn() -> "tuple[bool, object]":
@@ -245,8 +296,8 @@ def main() -> int:
             ok = False
         root.setProperty("moving", False)
         # Looked for now and not when the scene was loaded: a scene may have changed what it shows since.
-        glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
-        shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
+        glass = [o for o in everything() if o.property("shaderStatus") is not None]
+        shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5 and well_in_sight(g)]
         with_glass = grab()
         scale = with_glass.width() / max(root.property("width"), 1)
         reaches = what_reaches_where()          # as it is drawn, before any glass is hidden (which moves what is in a Row)

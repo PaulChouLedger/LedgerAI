@@ -192,7 +192,9 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
         ["speaking", QUESTION, "", False], ["speaking", QUESTION, ANSWER, False],       # one step: the mode, then the words
     ]
     assert result["level"] == 0.5
-    assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
+    assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER,
+                               "turns": [{"who": "user", "says": QUESTION}, {"who": "aura", "says": ANSWER}],
+                               "level": 0.5, "muted": False,
                                "progress": 1.0, "status": "", "seconds": 0, "restarting": False, "page": "", "volume": 75,
                                "lock": LOCKED_AS_THE_BOOT_IS, "voiced": LOCKED_AS_THE_BOOT_IS, "unlocks": "voice", "coded": False,
                                "securing": "", "proves": "voice", "prompt": "", "denied": False, "attempt": 0,
