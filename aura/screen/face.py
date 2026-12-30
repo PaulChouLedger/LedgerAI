@@ -596,6 +596,8 @@ class Face:
         self.following = False      # the five seconds after an answer, or after her greeting: she listens, and what is on the face stays
         self.heard = ""
         self.answer = ""
+        self._before: list = []     # the turns of this conversation before the one on the face now
+        self._so_far = ""           # her answer of this turn as said so far, sentence after sentence
         self.level = 0.0
         self.muted = False
         self.progress = 0.0
@@ -738,6 +740,7 @@ class Face:
     def shows(self) -> dict:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "following": self.following, "heard": self.heard, "answer": self.answer,
+                "turns": self._turns(),
                 "level": self.level, "muted": self.muted,
                 "progress": round(self.progress, 4), "status": self.status, "late": self.late, "sure": self.sure,
                 "trouble": self.trouble, "troubleSays": self.trouble_says,
@@ -2207,7 +2210,9 @@ class Face:
             self._listener(said.get("state"))
         elif event == "llm.started":
             # What was said has been given to her to answer: now it is shown, and not before.
-            self.mode, self.heard, self.answer = "thinking", said.get("text", ""), ""
+            if self.heard or self._so_far:
+                self._next_turn()       # given to her to answer without a new recording: a turn of its own
+            self.mode, self.heard, self.answer, self._so_far = "thinking", said.get("text", ""), "", ""
         elif event == "llm.finished":
             if self.mode == "thinking" and not self._sounding:
                 self._settle()      # nothing came of it
@@ -2217,6 +2222,7 @@ class Face:
                 # a command. It is said and not shown, and what an earlier
                 # conversation left on the face goes.
                 self.mode, self.heard, self.answer = "speaking", "", ""
+                self._before, self._so_far = [], ""
             # An answer's first sentence is still being made into sound: the
             # dots stay until it is heard.
         elif event == "tts.sentence":
@@ -2225,6 +2231,8 @@ class Face:
                 self.answer = said.get("text", "")
                 self._phrased = self._phrase != "" and letters(self.answer) == self._phrase
                 self._phrase = ""
+                if not self._phrased:
+                    self._so_far = f"{self._so_far} {self.answer}".strip()
         elif event == "tts.finished":
             if self._answers:
                 self.mode = "thinking"      # more of the answer is to come
@@ -2302,7 +2310,8 @@ class Face:
             # Nothing came of it (a noise, no words), and the listener listens on for the report.
             self.report = "listening"
         if state == "listening":
-            self.mode, self.heard, self.answer = "listening", "", ""     # a new exchange begins
+            self._next_turn()
+            self.mode = "listening"     # a new exchange begins; the ones before it stay above it
         elif state == "waiting" and self.mode == "listening":
             # The listener has finished with what it recorded, and nothing of
             # it was given to her to answer: no words, a command, a word that
@@ -2311,15 +2320,46 @@ class Face:
 
     def _settle(self) -> None:
         """Nothing more is coming: what was said stays for a while."""
-        if not (self.heard or self.answer):
+        if not (self.heard or self.answer or self._before):
             self._rest()
             return
         self.mode = "after"
-        self._rests_at = self._now() + (STAYS_AFTER_AN_ANSWER_S if self.answer else STAYS_UNANSWERED_S)
+        self._rests_at = self._now() + (STAYS_AFTER_AN_ANSWER_S if self.answer or self._before else STAYS_UNANSWERED_S)
+
+    def _now_said(self) -> list:
+        """The turn on the face now: what he said (dots while he is heard), and
+        her answer as said so far (dots until its first sentence, and while the
+        phrase that filled the wait is over and the answer is still to come)."""
+        turn = []
+        if self.mode == "listening" or self.heard:
+            turn.append(_turn("user", self.heard))
+        if self.mode == "thinking" or self.answer or self._so_far:
+            turn.append(_turn("aura", self._so_far or (self.answer if self._phrased else "")))
+        return turn
+
+    def _turns(self) -> list:
+        """Every turn of the conversation, the earliest first, as the face lists
+        them (the user, 30 December: "conversation bubbles get cut off and not
+        entire conversation is displayed"; until then the face had the last
+        exchange, and of her answer the sentence she was saying)."""
+        return self._before + self._now_said()
+
+    def _next_turn(self) -> None:
+        """The turn on the face goes up among the ones before it, and the next begins. A
+        question she did not answer (the wake phrase came while it was worked out) goes."""
+        turn = [one for one in self._now_said() if one["says"]]
+        if any(one["who"] == "aura" for one in turn):
+            self._before += turn
+        self.heard, self.answer, self._so_far, self._phrased = "", "", "", False
 
     def _rest(self) -> None:
         self.mode, self.heard, self.answer, self.level = "rest", "", "", 0.0
+        self._before, self._so_far = [], ""
         self.progress, self.seconds, self.restarting = 1.0, 0, False
+
+
+def _turn(who: str, says: str) -> dict:
+    return {"who": who, "says": says}
 
 
 def in_order(networks) -> list:

@@ -142,7 +142,7 @@ NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "
            "gated": False, "ownerOnly": False, "ownerWhy": "",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
            "asked": False, "proof": "", "keys": False, "hears": False, "keying": False}
-AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
+AT_REST = {"mode": "rest", "heard": "", "answer": "", "turns": [], "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "restarting": False, "page": "", "volume": 75, **NO_WIFI, **NO_LOCK}
 # The settings, opened before the app has said which networks there are.
 SETTINGS = {**AT_REST, "page": "settings", "looking": True}
@@ -158,7 +158,7 @@ ON_THE_LIST = {"page": "wifi", "choosing": "", "joining": "", "refused": ""}
 # --- While she starts -------------------------------------------------------------------
 
 def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
-    assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "level": 0.0, "muted": False,
+    assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "turns": [], "level": 0.0, "muted": False,
                                      "progress": 0.0, "status": "Starting", "seconds": 0, "restarting": False, "page": "",
                                      "volume": 75, **NO_WIFI, **NO_LOCK}
 
@@ -717,7 +717,7 @@ def test_touching_the_face_with_no_page_open_changes_nothing(told):
 
 
 def test_the_wake_phrase_closes_the_page_and_the_conversation_is_shown(told):
-    assert told.opens().wake_phrase().face.shows() == {**AT_REST, "mode": "listening"}
+    assert told.opens().wake_phrase().face.shows() == {**AT_REST, "mode": "listening", "turns": [{"who": "user", "says": ""}]}
 
 
 def test_the_five_seconds_after_an_answer_listen_without_closing_a_page(told):

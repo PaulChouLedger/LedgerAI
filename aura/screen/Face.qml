@@ -49,6 +49,20 @@ Item {
     property string mode: "rest"
     property string heard: ""                // what the user said, once it has been written down
     property string answer: ""               // the sentence Aura is saying, or said last
+    property var turns: []                   // the conversation, each {who: "user" or "aura", says}: what the bubbles say
+    onTurnsChanged: {
+        // Row by row, so that the list is not made anew under a finger or at each sentence she says.
+        for (let i = 0; i < turns.length; i++) {
+            const one = { "who": String(turns[i].who), "says": String(turns[i].says) }
+            if (i >= turnsSaid.count) turnsSaid.append(one)
+            else if (turnsSaid.get(i).who !== one.who || turnsSaid.get(i).says !== one.says) turnsSaid.set(i, one)
+        }
+        while (turnsSaid.count > turns.length) turnsSaid.remove(turnsSaid.count - 1)
+        if (turns.length === 0) conversation.follows = true
+        if (conversation.follows) Qt.callLater(conversation.positionViewAtEnd)
+    }
+    // The index of the last turn of his, or of hers.
+    function lastTurn(who) { for (let i = turns.length - 1; i >= 0; i--) if (turns[i].who === who) return i; return -1 }
     property real level: 0                   // how loud her voice is at this moment, 0 to 1
     property bool muted: false               // the microphone is off: nothing is heard and nothing is said
     property bool following: false           // the five seconds after an answer: she listens, and what is on the face stays
@@ -326,6 +340,7 @@ Item {
     readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged && !locking
     readonly property bool userShown: talking && (mode === "listening" || heard !== "")
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
+    readonly property bool conversed: talking && turns.length > 0
     // She reads documents through, and the face is at rest: it says so where the clock is large otherwise.
     readonly property bool readShown: reading && mode === "rest" && !paged
     // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
@@ -366,12 +381,12 @@ Item {
     readonly property bool readRound: reading && !booting && !leaving && !locking
     property real drawnRound: booting || leaving ? progress : readRound ? Math.max(0.03, readFar) : 1
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
-    property real wake: userShown || auraShown ? 1 : 0
+    property real wake: userShown || auraShown || conversed ? 1 : 0
     // 1 while the face says that she reads documents through.
     property real reads: readShown ? 1 : 0
     // 1 while the clock is small and at the top: in a conversation, and while the face says that she reads.
     // One movement for both, so that the clock stays where it is when she is spoken to while she reads.
-    property real small: userShown || auraShown || readShown ? 1 : 0
+    property real small: userShown || auraShown || conversed || readShown ? 1 : 0
     // 1 while the ring is not whole because she reads: where the rest of it will be is drawn faintly.
     property real track: readRound ? 1 : 0
     // How much of each the ring shows.
@@ -688,28 +703,58 @@ Item {
             }
         }
 
-        // What the user said: pale glass, on the left. Dots until the words have been written down.
-        SpeechBubble {
-            id: user
-            objectName: "heard"
-            visible: opacity > 0.01; opacity: face.userShown ? 1 : 0
+        // The conversation: every turn of it, his on the left in pale glass and hers on the right in dark,
+        // the earliest at the top (the user, 30 December: "conversation bubbles get cut off and not entire
+        // conversation is displayed"; until then it had two bubbles, the last exchange, and of her answer the
+        // sentence she was saying, cut at an ellipsis). A bubble is as tall as its words; the list keeps the
+        // newest in view as she speaks, until a finger takes it back up, and follows again once it is
+        // brought to the end. Dots until words come. The bubbles of the turn now are "heard" and "answer".
+        ListView {
+            id: conversation
+            objectName: "conversation"
+            // As wide as keeps a corner it is cut at inside the ring (at most 440 from the middle; the ring's inside is 447).
+            x: 160; y: face.roomFrom + 40 * (1 - face.wake)
+            width: 760; height: face.roomTo - face.roomFrom
+            visible: opacity > 0.01; opacity: face.conversed ? 1 : 0
             Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
-            backdrop: backdrop; pale: true; t: face.t
-            words: face.heard
-            widest: 716; tallest: face.answer !== "" ? 142 : 250
-            x: 130; y: face.roomFrom + 40 * (1 - face.wake)
+            enabled: face.conversed
+            clip: true
+            spacing: face.between
+            boundsBehavior: Flickable.StopAtBounds
+            model: ListModel { id: turnsSaid }
+            property bool follows: true
+            readonly property Item behind: backdrop     // a row's own `backdrop` would be the bubble's
+            onMovementStarted: { follows = false; face.touched() }
+            onMovementEnded: follows = atYEnd
+            onContentHeightChanged: if (follows) positionViewAtEnd()
+            onHeightChanged: if (follows) positionViewAtEnd()
+            delegate: Item {
+                id: turn
+                required property int index
+                required property string who
+                required property string says
+                width: conversation.width; height: bubble.height
+                SpeechBubble {
+                    id: bubble
+                    objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "said before"
+                    backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
+                    followsMovement: true
+                    words: turn.says; keepsTheEnd: false
+                    widest: 716; tallest: 4000
+                    x: turn.who === "user" ? 0 : turn.width - width
+                }
+            }
         }
-        // What Aura says: dark glass, on the right, under what the user said. Dots until her first words.
-        SpeechBubble {
-            id: aura
-            objectName: "answer"
-            readonly property real from: face.userShown ? face.roomFrom + user.height + face.between : face.roomFrom
-            visible: opacity > 0.01; opacity: face.auraShown ? 1 : 0
-            Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
-            backdrop: backdrop; t: face.t
-            words: face.answer; keepsTheEnd: false
-            widest: 716; tallest: face.roomTo - from
-            x: 950 - width; y: from + 40 * (1 - face.wake)
+        // More of it above: the top of the list fades into the black, so a bubble is seen to go on up there.
+        Rectangle {
+            objectName: "more above"
+            x: conversation.x; y: conversation.y; width: conversation.width; height: 64
+            visible: conversation.visible && !conversation.atYBeginning
+            opacity: conversation.opacity
+            gradient: Gradient {
+                GradientStop { position: 0; color: "black" }
+                GradientStop { position: 1; color: "transparent" }
+            }
         }
 
         // The controls, at rest and in a conversation. They come with the clock. The two in the middle are
