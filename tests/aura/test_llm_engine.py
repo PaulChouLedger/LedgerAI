@@ -710,7 +710,7 @@ def rule(engine_module, monkeypatch):
                         ("FOLLOW_UP_LEADS", 0.1), ("ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", True), ("BEGINNINGS_FROM", 3), ("BEGINNINGS_OF", 12), ("BEGINNING_CHARS", 80),
                         ("WEAK_UNDER", 0.62), ("WEAK_WITH", 0.25), ("HIS_OWN_IS_LOOKED_UP", True),
                         ("NAMES_HIS_OWN", engine_module.NAMES_HIS_OWN), ("WHOLE_UP_TO", 8), ("MOST_OF_IT", 0.5),
-                        ("SUMS_ARE_WORKED_OUT", True), ("TIMES_ARE_NAMED", True)):
+                        ("SUMS_ARE_WORKED_OUT", True), ("TIMES_ARE_NAMED", True), ("SAID_ONCE_FROM", 40)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -3691,3 +3691,21 @@ def test_what_asks_of_a_conversation_but_not_how_it_began_or_ended_is_given_no_e
     list(engine.reply("What did Tobias say about the boat?", []))
     assert not any(passage.text == end.text for passage in engine.gave for end in a_whole_conversation())
     assert "It asks how a conversation" not in capsys.readouterr().out
+
+
+def test_a_long_sentence_written_for_one_document_is_not_written_again_for_another(rule, monkeypatch):
+    """Seen on 29 December: the same caution stood in every file of a case, and was a quarter of what was
+    read for a question. Written once, where it was first found; a short sentence stays in both."""
+    from llm.library import Found
+    caution = "This record is a draft and has not been checked against the ledger it summarises."
+
+    def of(file, own):
+        text = f"{own} {caution} Yes."
+        parts = ((0, 1, 1, 1), (len(own) + 1, 1, 1, 2), (len(own) + len(caution) + 2, 1, 1, 3))
+        return Found(file=file, heading="", text=text, score=0.7, parts=parts)
+    given = [of("a.pdf", "The roof was paid in May."), of("b.pdf", "The boiler was paid in June.")]
+    assert rule._as_passages(given) == (
+        "[Found in my documents for this:]\n\nFrom a.pdf:\nThe roof was paid in May. " + caution + " Yes."
+        "\n\nFrom b.pdf:\nThe boiler was paid in June. ... Yes.")
+    monkeypatch.setattr(rule, "SAID_ONCE_FROM", None)
+    assert rule._as_passages(given).count(caution) == 2

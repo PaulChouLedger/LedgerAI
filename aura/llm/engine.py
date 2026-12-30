@@ -1391,6 +1391,13 @@ def rewritten(heard: str, written: str) -> list[tuple[str, str]]:
             if tag != "equal" and i2 > i1 and j2 > j1]
 
 
+# A sentence written for one document is not written again for another: the same disclaimer, caption or
+# checklist in every file of a case was 27% of what she read for a question of it, and 42% of what she
+# read was such sentences (the case file of 29 December). Only sentences longer than SAID_ONCE_FROM
+# characters, so a "Yes." or a date in two documents stays in both. None: each written wherever it stands.
+SAID_ONCE_FROM = 40
+
+
 def _as_passages(found: list[Found]) -> str:
     """What the search found, as the model is given it; "" for nothing.
 
@@ -1414,10 +1421,15 @@ def _as_passages(found: list[Found]) -> str:
     for passage in found:
         under.setdefault((passage.file, passage.heading), []).append(passage)
     written = ["[Found in my documents for this:]"]
+    said: set = set()
     for (file, heading), passages in under.items():
         lines = [f"From {file}, {heading}:" if heading else f"From {file}:"]
         lines += [passage.text for passage in passages if not passage.parts]
         sentences = where.each_once([sentence for passage in passages for sentence in where.sentences(passage)])
+        if SAID_ONCE_FROM is not None:
+            new = [one for one in sentences if len(one.text) <= SAID_ONCE_FROM or " ".join(one.text.split()) not in said]
+            said.update(" ".join(one.text.split()) for one in sentences if len(one.text) > SAID_ONCE_FROM)
+            sentences = new
         before = None
         for sentence in sorted(sentences, key=lambda one: (one.page or 0, one.paragraph, one.sentence)):
             if before is not None and (sentence.page, sentence.paragraph) == (before.page, before.paragraph):
