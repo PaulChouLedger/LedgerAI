@@ -23,6 +23,19 @@ asked narrow things of small pieces, and code does what code can:
 5. **Checking** (code only): a sentence with a figure that is in no finding,
    no passage she was given and nothing worked out is left out, and counted.
 
+**Many documents** (since 30 December; `is_many`): the steps above give the first call a line
+of 200 characters for every document and every section the same list, and ask her for a line of
+her own about each. That grows with the documents and the window does not: the first call for
+108 documents was 1,441 tokens over, and the engine does not ask such a prompt. So when the
+list a section would be given no longer leaves the room it had, the documents are listed by
+number, folder by folder, each with as much of what it is about as there is room for
+(`listed_many`); she names the matters and up to ten things to find out by those numbers, and
+no line for each document; and a section is given the matters and, of the documents, those its
+findings are of. **A prompt the engine still refuses is made shorter and asked again** (the
+list is counted in characters here and the window is of tokens), and one that cannot be made
+shorter ends the summary as what it is: too long (`TooLong`), not as her having nothing to
+look into.
+
 **When** (`Digester`): once a minute it looks whether one is due: the switch
 is on and the clock is in his hours, or he asked for one now; every document
 is ingested and none waits to be read through (llm/reads.py); nobody has
@@ -76,6 +89,18 @@ SECTION_ABOUT_CHARS = 1800  # ... and a section, beside the findings: a section 
 FINDINGS_CHARS = 5500       # the most of the findings a section is written from
 BEFORE_CHARS = 2000         # the most of the sections already written a section is given, the last of them
 PLAN_TOKENS = 640           # a MATTER line a matter and an OWN line a document, before the TOPIC lines
+# Many documents (the top of this file). A set is many when what a section would be given of it, the
+# list at 200 characters a document and every name once more among the matters, is longer than this.
+# Up to it the writing is what it was, to the letter: thirty-odd documents with names of thirty
+# characters, two dozen with names of eighty.
+MANY_CHARS = 9000
+ABOUT_MANY_CHARS = 15000    # the most of the numbered list the first call is given, names and all: a name is
+                            # a token every 2.7 characters and prose one every 4.2 (the 9B, the case's 108), so
+                            # about 4,300 tokens, which leaves her the whole of her thought beside the plan
+ABOUT_EACH_LEAST = 24       # with less room than this for what a document is about, it is listed by its name alone
+SECTION_ABOUT_MANY_CHARS = 9000     # the most a section is given of the documents its findings are of
+PLAN_TOKENS_MANY = 1200     # ten TOPIC lines, and a dozen MATTER lines that have a hundred numbers between them
+SHORTER_TRIES = 4           # a prompt the engine does not ask for its length is made shorter this often
 FINDING_TOKENS = 300
 SECTION_TRIES = 2             # a section nothing is left of is asked again once (the 9B, 26 December: two of six were drafting alone)
 SECTION_TOKENS = 480          # six sentences and room to end the last: at 320 a section was cut off mid-sentence
@@ -105,6 +130,26 @@ WHAT_THEY_ARE = (
     "document against one about another matter.\n"
     "Write each thing as a question to look into (\"Do the payroll's months add up to the year's "
     "wages?\"), not as what you expect the answer to be: you have not read the documents yet.")
+WHAT_THEY_ARE_MANY = (
+    "You are given the list of a person's documents, numbered, folder by folder, each with the beginning "
+    "of what it is about. Write, in this order and nothing else:\n"
+    "KIND: what this set of documents is, in a few words (for example: a small business's accounts, a "
+    "person's papers before a trial, a household's papers).\n"
+    "TOPIC: a thing worth finding out | the numbers of the documents that bear on it, separated by ; with "
+    "a run of numbers written 4-9. Eight to ten lines, each of another affair. "
+    "Look for what their owner would want to be told and might not see: what is paid twice, what is late, "
+    "costs that rose, months in which more went out than came in, growth from one year to the next, one "
+    "payment that falls due before the money for it comes in, two documents about the same thing that do "
+    "not agree. Name documents for one thing only where they are about the same affair (an invoice and "
+    "the order it bills, two years of the same accounts, two witnesses of the same night); never set a "
+    "document against one about another affair. "
+    "Write each thing as a question to look into (\"Do the payroll's months add up to the year's "
+    "wages?\"), not as what you expect the answer to be: you have not read the documents yet. Say in it "
+    "what the documents are of, in words: never a document's number.\n"
+    "MATTER: a few words for one matter the documents are about | the numbers of its documents. One line a "
+    "matter, up to twelve lines, every document in one of them. Documents are of one matter only where "
+    "they are about the same affair (the same business's accounts, the same case, the same purchase), not "
+    "where they only share a person or a word.")
 FINDINGS = (
     "You are given passages of a person's documents and one thing to find out. Write what the passages say "
     "that bears on it, one finding a line, each beginning FINDING:, then the finding in one sentence with "
@@ -153,6 +198,16 @@ SECTIONS = [
     ("Questions for you", "Ask the owner two or three questions that the findings raise, each one sentence "
                           "ending in a question mark, and nothing else."),
 ]
+
+# What two of the sections are told when the documents are many: not a few words of each document.
+SECTIONS_MANY = {
+    "In short": "Say in two or three sentences what this set of documents is, the matters in it, each in a few "
+                "words, and the one or two things in them that matter most for their owner. The sections "
+                "after this one give the details and the figures.",
+    "What the documents show": "Say what the documents of each matter show that matters, a sentence or two a "
+                               "matter, its figures with it. Of a conversation, say what it was about, what "
+                               "was decided or planned and what came of it, not single messages.",
+}
 
 _NUMBER = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(\s*%)?")
 _FROM_TO = re.compile(r"from\s+\D{0,3}?(\d[\d,]*(?:\.\d+)?)[^.;\d]{0,20}(?:\d{4}[^.;\d]{0,6})?\s+to\s+\D{0,3}?(\d[\d,]*(?:\.\d+)?)", re.I)
@@ -412,10 +467,11 @@ def _split(rest: str, lower: dict) -> tuple:
             list(dict.fromkeys(name for part in documents for name in _named(part, lower))))
 
 
-def matters_of(answer: str, names: list) -> list:
+def matters_of(answer: str, names: list, lower: dict = None) -> list:
     """[(the matter, [its documents])] of the first call's answer: its MATTER lines, each document in
-    the first that names it."""
-    lower = {name.lower(): name for name in names}
+    the first that names it. `lower` is what a document may be called there, when that is more than
+    its name (`called`)."""
+    lower = lower or {name.lower(): name for name in names}
     matters, placed = [], set()
     for head, rest in plan_lines(answer):
         if head == "MATTER":
@@ -430,18 +486,55 @@ def matters_of(answer: str, names: list) -> list:
 _OF_ITS_OWN = "What {name} is for, and what in it matters most to its owner"
 
 
+_RUN = re.compile(r"(?:documents?|docs?|nos?\.?|numbers?|#)?\s*(\d+)(?:\s*(?:-|–|—|to|through)\s*(\d+))?\.?")
+
+
 def _named(documents: str, lower: dict) -> list:
     """The documents of `lower` a list separated by ; names: by name, or by name without its ending
-    (the 9B wrote "(cctv_request; statement_rosa_delgado)")."""
+    (the 9B wrote "(cctv_request; statement_rosa_delgado)"); and, where `lower` has them by number
+    (`called`), by number or a run of numbers ("4-9")."""
     stems = {name.rsplit(".", 1)[0]: whole for name, whole in lower.items() if "." in name}
     found = []
     for d in re.split(r"[;,]", documents):
         d = d.strip().strip("()[]*`'\" ").lower()
-        if d in lower:
+        run = _RUN.fullmatch(d)
+        if run and run.group(1) in lower and d not in lower:
+            first, last = int(run.group(1)), int(run.group(2) or run.group(1))
+            found += [lower[str(n)] for n in range(first, min(last, first + len(lower)) + 1) if str(n) in lower]
+        elif d in lower:
             found.append(lower[d])
         elif d in stems:
             found.append(stems[d])
     return list(dict.fromkeys(found))
+
+
+def called(names: list) -> dict:
+    """What a document of many may be called in the first call's answer: its name, its name without
+    its folder where no other has that, and its number in the list (`listed_many`)."""
+    lower = {name.lower(): name for name in names}
+    last = [name.rpartition("/")[2].lower() for name in names]
+    for name, its in zip(names, last):
+        if last.count(its) == 1:
+            lower.setdefault(its, name)
+    for n, name in enumerate(names, 1):
+        lower[str(n)] = name
+    return lower
+
+
+def topics_of_many(answer: str, names: list) -> tuple:
+    """(the kind of set, [(thing to find out, [documents])]) of the first call's answer about many
+    documents: its TOPIC lines, as far as TOPICS_MOST, each with the documents it names by number or
+    by name (one that names none is given every document). No document is looked into for its own
+    sake: there are more of them than things to look into."""
+    kind, topics, lower = "", [], called(names)
+    for head, rest in plan_lines(answer):
+        if head == "KIND" and not kind:
+            kind = rest.rstrip(".")[:80]
+        elif head == "TOPIC":
+            what, documents = _split(rest, lower)
+            if what:
+                topics.append((what.rstrip("."), documents or list(names)))
+    return kind, topics[:TOPICS_MOST]
 
 
 COMPARED_MOST = 4            # of TOPICS_MOST, the TOPIC lines beside a thing of each document
@@ -518,9 +611,70 @@ def findings_of(answer: str, given: str, names: list) -> list:
     return found
 
 
+# ----- What she is given of the documents -----
+
+class TooLong(Exception):
+    """A prompt the engine did not ask, because it leaves no room for its answer: `over` tokens too long."""
+
+    def __init__(self, over: int) -> None:
+        super().__init__(f"{over} tokens over")
+        self.over = int(over)
+        self.why = ""           # what is kept as why the summary failed, where the writer knows more than this
+
+
+def listed(names: list, about: dict, chars: int) -> str:
+    """The documents as a list, each with what it is about: a line of 200 characters at the least,
+    and more where `chars` leaves it to so few."""
+    each = max(200, chars // max(1, len(names)))
+    return "\n".join(f"- {name}: {about[name][:each]}" for name in names)
+
+
+def is_many(names: list, about: dict) -> bool:
+    """Whether the documents are too many to be written of one by one: what a section would be given
+    of them, their list and every name once more among the matters, is longer than MANY_CHARS."""
+    return len(listed(names, about, SECTION_ABOUT_CHARS)) + sum(len(name) for name in names) > MANY_CHARS
+
+
+def listed_many(names: list, about: dict, chars: int) -> str:
+    """Many documents as a list of `chars` characters at the most, where their names leave that:
+    numbered in their order, folder by folder with the folder said once, each with as much of what
+    it is about as there is room for, the same for each (none under ABOUT_EACH_LEAST)."""
+    in_folders = any("/" in name for name in names)
+    lines, at = [], None
+    for n, name in enumerate(names, 1):
+        folder, _, last = name.rpartition("/")
+        if in_folders and folder != at:
+            at = folder
+            lines.append(f"In the folder {folder}:" if folder else "In no folder:")
+        lines.append((f"{n}. {last}", name))
+    heads = sum(len(line) + 1 if isinstance(line, str) else len(line[0]) + 3 for line in lines)
+    each = max(0, (chars - heads) // max(1, len(names)))
+    each = each if each >= ABOUT_EACH_LEAST else 0
+    return "\n".join(line if isinstance(line, str) else
+                     f"{line[0]}: {about[line[1]][:each].rstrip()}" if each and about.get(line[1]) else line[0]
+                     for line in lines)
+
+
+def listed_of(names: list, about: dict, chars: int) -> str:
+    """Some documents by name, each with what it is about, in `chars` characters at the most: the
+    documents a section's findings are of, when the documents are many."""
+    heads = sum(len(name) + 5 for name in names)
+    each = min(400, max(0, (chars - heads) // max(1, len(names))))
+    each = each if each >= ABOUT_EACH_LEAST else 0
+    lines, used = [], 0
+    for name in names:
+        line = f"- {name}: {about[name][:each].rstrip()}" if each and about.get(name) else f"- {name}"
+        if used + len(line) > chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
 class Writer:
     """Writes one summary of the documents, step by step, with `ask` (the engine's `chat_direct`).
-    `asked` asks the model and gives way: it returns None when the writing is to stop."""
+    `asked` asks the model and gives way: it returns None when the writing is to stop, and raises
+    TooLong for a prompt the engine does not ask for its length."""
 
     def __init__(self, asked: Callable[[str, str, int], Optional[str]], documents, data_dir: Path,
                  said: Callable[[str, int], None] = lambda step, done: None) -> None:
@@ -529,45 +683,86 @@ class Writer:
         self._data_dir = Path(data_dir)
         self._said = said
         self.kept: dict = {}                # the summary as far as it is: what a summary that gave way keeps
-        self._made: Optional[dict] = None   # the maps of the documents, as _about found them
+        self._made: Optional[dict] = None   # the maps of the documents, as _read found them
+        self._each: dict = {}               # what each document is about
+        self._many = False                  # they are too many to be written of one by one (is_many)
 
     def _of_this(self, names) -> list:
         """The documents of the summary being written: every one, or those of its folder."""
         folder = (self.kept or {}).get("folder") or ""
         return sorted(name for name in names if digest.in_folder(name, folder))
 
-    def _about(self, chars: int = ABOUT_CHARS) -> tuple:
-        """What each document is about, as a list for the first call (a section is given less of it);
-        and the documents' names."""
+    def _read(self) -> list:
+        """The documents' names; and what each is about (`_each`: its map's words, or its first
+        lines), their maps (`_made`) and whether they are many (`_many`)."""
         files, passages = as_listed(self._documents)
         made = self._made = maps.made(self._data_dir, files, passages) if passages else {}
         names = self._of_this(files)
-        each = max(200, chars // max(1, len(names)))
-        lines, self._each = [], {}
+        self._each = {}
         for name in names:
             if name in made and made[name].get("whole"):
                 about = made[name]["whole"]
             else:
                 about = " ".join(p["text"] for p in passages if p["file"] == name)
             self._each[name] = " ".join(about.split())[:ABOUT_CHARS]
-            lines.append(f"- {name}: {self._each[name][:each]}")
-        return "\n".join(lines), names
+        self._many = is_many(names, self._each)
+        return names
+
+    def _about(self, chars: int = ABOUT_CHARS) -> tuple:
+        """What each document is about, as a list for the first call (a section is given less of it);
+        and the documents' names."""
+        names = self._read()
+        return listed(names, self._each, chars), names
+
+    def _shorter(self, system: str, given: Callable[[int], str], chars: int, tokens: int) -> Optional[str]:
+        """Her answer to `given(chars)`, a prompt that is made to a number of characters: one the engine
+        does not ask for its length is made shorter by as much as it was over and asked again, as
+        often as SHORTER_TRIES. TooLong when it is no shorter for that, or is still too long then."""
+        user = given(chars)
+        for _ in range(SHORTER_TRIES):
+            try:
+                return self._asked(system, user, tokens)
+            except TooLong as long:
+                chars = max(0, chars - 4 * long.over - 400)
+                shorter = given(chars)
+                if len(shorter) >= len(user):
+                    raise
+                print(f"[digest] What she was given was {long.over} tokens too long for her to be asked: it is made shorter")
+                user = shorter
+        return self._asked(system, user, tokens)
 
     def write(self, kept: dict) -> Optional[dict]:
         """Go on with the summary `kept` from where it is, and give back what is to be kept of it then.
         None when it was stopped: what was done so far is then in `self.kept`."""
+        try:
+            return self._write(kept)
+        except TooLong as long:
+            print(f"[digest] What she was to read at once is {long.over} tokens more than she can be asked")
+            return {**self.kept, "state": digest.FAILED,
+                    "why": long.why or "what she was to read for it at once is longer than she can take in"}
+
+    def _write(self, kept: dict) -> Optional[dict]:
         kept = self.kept = dict(kept)
         if not kept.get("topics"):
             about, names = self._about()
             if not names:
                 return {**kept, "state": digest.FAILED, "why": "there are no documents to summarise"}
-            answer = self._asked(WHAT_THEY_ARE, about, PLAN_TOKENS)
+            try:
+                if self._many:
+                    answer = self._shorter(WHAT_THEY_ARE_MANY, lambda chars: listed_many(names, self._each, chars),
+                                           ABOUT_MANY_CHARS, PLAN_TOKENS_MANY)
+                else:
+                    answer = self._asked(WHAT_THEY_ARE, about, PLAN_TOKENS)
+            except TooLong as long:
+                long.why = f"the list of the {len(names)} documents is longer than she can take in at once"
+                raise
             if answer is None:
                 return None
-            kind, topics = topics_of(answer, names)
+            kind, topics = topics_of_many(answer, names) if self._many else topics_of(answer, names)
             if len(topics) < TOPICS_LEAST:
                 return {**kept, "state": digest.FAILED, "why": "she could not tell what to look into"}
-            matters = [{"what": what, "documents": documents} for what, documents in matters_of(answer, names)]
+            matters = [{"what": what, "documents": documents}
+                       for what, documents in matters_of(answer, names, called(names) if self._many else None)]
             planned = []
             alone = set()
             for what, documents in topics:
@@ -600,18 +795,28 @@ class Writer:
         worked = worked_out(kept["findings"]) + days_late(kept["findings"]) + times_in_order(kept["findings"])
         kept["worked_out"] = [w["figure"] for w in worked if w.get("figure")]
         findings = self._as_read(kept["findings"] + worked, kept.get("topics") or [])
-        about, _names = self._about(SECTION_ABOUT_CHARS)
+        about, names = self._about(SECTION_ABOUT_CHARS)
         matters = "".join(f"- {m['what']}: {'; '.join(m['documents'])}\n" for m in kept.get("matters") or [])
         matters = f"The matters these documents are about:\n{matters}\n" if len(kept.get("matters") or []) > 1 else ""
-        allowed = findings + "\n" + about + "\n" + "\n".join(kept.get("given") or [])
+        of_each = "What each document is about"
+        if self._many:
+            # ... of many, the matters with how many documents each has, and of the documents those the findings are of
+            of = list(dict.fromkeys(f["file"] for f in kept["findings"] if f.get("file") in self._each))
+            about = listed_of(of, self._each, SECTION_ABOUT_MANY_CHARS)
+            matters = "".join(f"- {m['what']}: {len(m['documents'])} document(s)\n" for m in kept.get("matters") or [])
+            matters = f"These are {len(names)} documents." + (f" The matters they are about:\n{matters}\n" if matters else "\n\n")
+            of_each = "What the documents of the findings are about"
+        allowed = findings + "\n" + about + "\n" + "\n".join(kept.get("given") or []) + ("\n" + matters if self._many else "")
         sections = list(kept.get("sections") or [])
         for n, (title, how) in enumerate(SECTIONS):
             if n < len(sections):
                 continue
             before = "\n\n".join(f"{done['title']}: {done['text']}" for done in sections)[-BEFORE_CHARS:] or "(none yet)"
+            if self._many:
+                how = SECTIONS_MANY.get(title, how)
             text = ""
             for _ in range(SECTION_TRIES):
-                answer = self._asked(A_SECTION.format(how=how), f"[{kept.get('kind') or 'documents'}]\n\n{matters}What each document is about:\n{about}"
+                answer = self._asked(A_SECTION.format(how=how), f"[{kept.get('kind') or 'documents'}]\n\n{matters}{of_each}:\n{about}"
                                      f"\n\nFindings:\n{findings}"
                                      f"\n\nSections already written:\n{before}", SECTION_TOKENS)
                 if answer is None:
@@ -636,7 +841,7 @@ class Writer:
         to it, as far as CALL_CHARS."""
         if topic.get("own"):
             if self._made is None:
-                self._about()
+                self._read()
             made = (self._made or {}).get(topic["documents"][0]) or {}
             parts = [f"[{made['file']}, {part.get('called') or 'part'}] {' '.join(part['about'].split())}"
                      for part in made.get("parts") or () if part.get("about")]
@@ -914,8 +1119,11 @@ class Digester:
                             cut.append(True)
                         return bool(cut)
 
+                    over = []
                     answer = self._ask(system, user, max_tokens=tokens, temperature=THINKS_TEMPERATURE if THINKS_TOKENS else 0.0,
-                                       again=False, until=until, thinking=THINKS_TOKENS)
+                                       again=False, until=until, thinking=THINKS_TOKENS, refused=over.append)
+                    if over:
+                        raise TooLong(over[0])      # not asked, for its length: the same however often it is asked
                     if cut or self._gives_way():
                         continue
                     at_work += self._clock() - at

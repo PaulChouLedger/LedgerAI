@@ -71,7 +71,7 @@ class Model:
     def __init__(self, writer, plan=PLAN):
         self.w, self.plan, self.asked = writer, plan, []
 
-    def __call__(self, system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def __call__(self, system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         self.asked.append(system)
         self.thinking = thinking
         if system == self.w.WHAT_THEY_ARE:
@@ -297,7 +297,7 @@ def test_she_gives_way_when_spoken_to_and_makes_the_call_again(modules, tmp_path
     w, digest, bus = modules
     calls = []
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         calls.append(system)
         if len(calls) == 2:
             bus.emit("listener.state", state="listening")     # he speaks to her while she gathers
@@ -348,7 +348,7 @@ def test_asked_for_now_with_the_switch_off_goes_on_while_she_is_locked(modules, 
     w, digest, bus = modules
     calls = []
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         calls.append(system)
         if len(calls) == 3:
             bus.emit("lock.state", locked=True)
@@ -367,7 +367,7 @@ def test_locked_while_she_writes_it_goes_on(modules, tmp_path):
     w, digest, bus = modules
     calls = []
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         calls.append(system)
         if len(calls) == 3:
             bus.emit("lock.state", locked=True)
@@ -397,7 +397,7 @@ def test_a_stopped_summary_that_goes_on_reads_writing_and_the_log_says_so(module
     w, digest, bus = modules
     seen = []
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         seen.append(store.one(id)["state"])
         return Model(w)(system, user, max_tokens)
 
@@ -425,7 +425,7 @@ def test_while_the_lock_is_at_its_page_the_writing_gives_way(modules, tmp_path):
         bus.emit("lock.state", locked=True, asked=False)
         clock_box[0].t += w.SETTLES_S + 0.1
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         calls.append(system)
         if len(calls) == 3:
             bus.emit("lock.state", locked=True, asked=True)
@@ -457,7 +457,7 @@ def test_one_removed_while_it_is_written_is_not_said_to_be_ready(modules, tmp_pa
     w, digest, bus = modules
     calls = []
 
-    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
         calls.append(system)
         if len(calls) == 2:
             bus.emit("digest.remove", id=d.writing)
@@ -931,3 +931,245 @@ def test_a_finding_cut_off_at_the_token_limit_is_no_finding(modules):
     w, _digest, _bus = modules
     answer = "FINDING: Kim paid the rent late in May. | a.md\nFINDING: messages.html details a financial arrangement where Don agrees"
     assert [f["says"] for f in w.findings_of(answer, "", ["a.md"])] == ["Kim paid the rent late in May."]
+
+
+# --- Many documents (30 December: the report of 108 was not asked, its first prompt 1,441 tokens over) -----
+
+FOLDERS = ["01_pleadings", "02_contracts", "03_letters", "04_money", "05_witnesses", "06_discovery"]
+
+
+def many_documents(count=108):
+    """`count` documents in six folders, as a case file has them, each of three passages."""
+    return {f"case/{FOLDERS[n % 6]}/DOC{n:03d}_record_of_the_matter.pdf":
+            [f"Record {n} sets out what was agreed about item {n} and who signed it. " * 4,
+             f"The sum of {1000 + n}.50 was due in the month after.", "It was countersigned."] for n in range(count)}
+
+
+WINDOW = 8192
+
+
+class Counting:
+    """The engine as the writer meets it: a prompt that leaves no room in the window for its answer is
+    not asked, and the writer is told by how much (a token every three characters here, which is
+    less than the 9B gives a name)."""
+
+    def __init__(self, w, window=WINDOW, topics=10):
+        self.w, self.window, self.topics, self.asked, self.refused = w, window, topics, [], []
+
+    def __call__(self, system, user, tokens):
+        over = (len(system) + len(user)) // 3 + tokens + 48 - self.window
+        if over > 0:
+            self.refused.append(over)
+            raise self.w.TooLong(over)
+        self.asked.append((system, user))
+        if system in (self.w.WHAT_THEY_ARE, self.w.WHAT_THEY_ARE_MANY):
+            return ("KIND: a person's papers before a trial\n"
+                    + "".join(f"TOPIC: Do the records of affair {t} agree on what was due? | {t * 6 + 1}-{t * 6 + 3}; {t * 6 + 5}\n"
+                              for t in range(self.topics))
+                    + "MATTER: the pleadings | 1-40\nMATTER: the money | 41; 42; 43-108\n")
+        if system == self.w.FINDINGS:
+            files = [line[1:line.index("]")] for line in user.splitlines() if line.startswith("[")]
+            return "".join(f"FINDING: It was countersigned by both of them in the end. | {file}\n" for file in files[:3])
+        return f"Ask whether affair {len(self.asked)} was ever settled between them?"
+
+
+def test_a_few_documents_are_listed_as_they_were_and_are_not_many(modules):
+    w, _digest, _bus = modules
+    about = {f"d{n}.md": f"Document {n} is about thing {n}. " * 20 for n in range(21)}
+    names = sorted(about)
+    assert not w.is_many(names, about), "a household's twenty-one"
+    assert w.listed(names, about, w.ABOUT_CHARS) == "\n".join(f"- {name}: {about[name][:214]}" for name in names)
+    assert w.listed(names, about, w.SECTION_ABOUT_CHARS) == "\n".join(f"- {name}: {about[name][:200]}" for name in names)
+    case = {name: " ".join(texts) for name, texts in many_documents().items()}
+    assert w.is_many(sorted(case), case)
+    assert not w.is_many(sorted(case)[:20], case) and w.is_many(sorted(case)[:40], case)
+
+
+def test_many_documents_are_listed_by_number_folder_by_folder_in_the_room_there_is(modules):
+    w, _digest, _bus = modules
+    about = {name: " ".join(texts) for name, texts in many_documents().items()}
+    names = sorted(about)
+    listing = w.listed_many(names, about, w.ABOUT_MANY_CHARS)
+    lines = listing.splitlines()
+    assert len(listing) <= w.ABOUT_MANY_CHARS
+    assert lines[0] == "In the folder case/01_pleadings:" and lines[1].startswith("1. DOC000_record_of_the_matter.pdf: Record 0 sets out")
+    assert sum(1 for line in lines if line.startswith("In the folder ")) == 6, "a folder is said once, not with every name"
+    assert "case/01_pleadings/DOC" not in listing
+    numbered = [line for line in lines if not line.startswith("In ")]
+    assert [int(line.split(".")[0]) for line in numbered] == list(range(1, 109)), "in the order of the names"
+    of_each = {len(line.split(": ", 1)[1]) for line in numbered}
+    assert max(of_each) - min(of_each) <= 1 and min(of_each) >= w.ABOUT_EACH_LEAST, "each is given as much as the others"
+    short = w.listed_many(names, about, 6000)
+    assert "Record" not in short and "\n108. DOC" in short, "with no room for what they are about, they are listed by name alone"
+    flat = w.listed_many(["a.md", "b.md"], {"a.md": "One.", "b.md": "Two."}, 1000)
+    assert flat == "1. a.md: One.\n2. b.md: Two.", "no folders, no lines for them"
+    mixed = w.listed_many(["a.md", "x/b.md"], {"a.md": "One.", "x/b.md": "Two."}, 1000)
+    assert mixed == "In no folder:\n1. a.md: One.\nIn the folder x:\n2. b.md: Two."
+
+
+def test_a_document_of_many_is_named_by_its_number_a_run_of_numbers_or_its_name(modules):
+    w, _digest, _bus = modules
+    names = sorted(many_documents(30))
+    lower = w.called(names)
+    assert w._named("3; 5-7; documents 9 to 10; #12; doc 14.", lower) == [names[n - 1] for n in (3, 5, 6, 7, 9, 10, 12, 14)]
+    assert w._named("DOC000_record_of_the_matter.pdf; doc006_record_of_the_matter; " + names[2], lower) == [names[0], names[1], names[2]]
+    assert w._named("31; 0; 29-400; 2019", lower) == [names[28], names[29]], "a number that is no document's is none"
+    twice = w.called(["a/x.md", "b/x.md", "b/y.md"])
+    assert "x.md" not in twice and twice["y.md"] == "b/y.md", "a name two folders have says neither"
+    # ... and where they are not numbered, a number is not a document
+    assert w._named("3; 2019-2020; notes.md", {"notes.md": "notes.md", "2019.md": "2019.md"}) == ["notes.md"]
+    assert w._named("2019", {"notes.md": "notes.md", "2019.md": "2019.md"}) == ["2019.md"], "by its name without the ending, as before"
+
+
+def test_the_plan_of_many_documents_is_its_topics_and_its_matters_by_number(modules):
+    w, _digest, _bus = modules
+    names = sorted(many_documents(30))
+    answer = ("KIND: a person's papers before a trial.\n"
+              "TOPIC: Do the two ledgers of 2019 agree on what was paid? | 4; 5\n"
+              "TOPIC: Was the notice sent before the deadline | 7-9\n"
+              "TOPIC: Who signed the loan? | DOC012_record_of_the_matter.pdf\n"
+              "TOPIC: What is still owed?\n"
+              "MATTER: the pleadings | 1-10\nMATTER: the money | 8; 11-30\n"
+              "OWN: 3 | what it is for\n")
+    kind, topics = w.topics_of_many(answer, names)
+    assert kind == "a person's papers before a trial"
+    assert topics == [("Do the two ledgers of 2019 agree on what was paid?", [names[3], names[4]]),
+                      ("Was the notice sent before the deadline", names[6:9]),
+                      ("Who signed the loan?", [names[2]]),
+                      ("What is still owed?", names)], "one that names none is looked into in all of them; no document for its own sake"
+    assert len(w.topics_of_many(answer + "TOPIC: More? | 1\n" * 20, names)[1]) == w.TOPICS_MOST
+    assert w.matters_of(answer, names, w.called(names)) == [("the pleadings", names[:10]), ("the money", names[10:])], \
+        "each document in the first matter that names it"
+
+
+def test_a_summary_of_108_documents_is_written_and_no_call_is_too_long(modules, tmp_path):
+    w, digest, _bus = modules
+    model = Counting(w)
+    documents = Documents(many_documents())
+    kept = w.Writer(model, documents, tmp_path).write({"state": digest.WRITING})
+    assert kept["state"] == digest.READY and model.refused == []
+    plan = [user for system, user in model.asked if system == w.WHAT_THEY_ARE_MANY]
+    assert len(plan) == 1 and not any(system == w.WHAT_THEY_ARE for system, _user in model.asked)
+    assert plan[0].startswith("In the folder case/01_pleadings:\n1. DOC000") and len(plan[0]) <= w.ABOUT_MANY_CHARS
+    names = sorted(many_documents())
+    assert len(kept["topics"]) == 10 and kept["topics"][0]["documents"] == [names[0], names[1], names[2], names[4]]
+    assert not any(topic.get("own") or topic.get("query") for topic in kept["topics"]), "none is looked into for its own sake"
+    assert [(m["what"], len(m["documents"])) for m in kept["matters"]] == [("the pleadings", 40), ("the money", 68)]
+    assert documents.within_asked[0] == ("Do the records of affair 0 agree on what was due?", tuple(kept["topics"][0]["documents"]))
+    sections = [user for system, user in model.asked if user.startswith("[a person's papers before a trial]")]
+    assert len(sections) == len(w.SECTIONS) and all(section["text"] for section in kept["sections"])
+    for user in sections:
+        assert "These are 108 documents. The matters they are about:\n- the pleadings: 40 document(s)\n- the money: 68 document(s)\n" in user
+        assert "What each document is about" not in user
+        about = user.split("What the documents of the findings are about:\n")[1].split("\n\nFindings:\n")[0]
+        assert 0 < len(about) <= w.SECTION_ABOUT_MANY_CHARS
+        assert {line[2:].split(": ")[0] for line in about.splitlines()} == {f["file"] for f in kept["findings"]}, \
+            "of the documents, those the findings are of"
+    hows = {system for system, user in model.asked if user.startswith("[")}
+    assert w.A_SECTION.format(how=w.SECTIONS_MANY["In short"]) in hows and w.A_SECTION.format(how=w.SECTIONS[0][1]) not in hows
+    assert w.A_SECTION.format(how=w.SECTIONS[3][1]) in hows, "the other sections are told what they are always told"
+    most = max((len(system) + len(user)) // 3 for system, user in model.asked)
+    assert most < WINDOW - 2048 - 480, "with room for the whole of her thought, by this count"
+
+
+def test_a_summary_of_many_that_gave_way_goes_on_as_one_of_many(modules, tmp_path):
+    w, digest, _bus = modules
+    model, calls = Counting(w), []
+
+    def stops_at_the_fourth(system, user, tokens):
+        calls.append(system)
+        return None if len(calls) == 4 else model(system, user, tokens)
+
+    writer = w.Writer(stops_at_the_fourth, Documents(many_documents()), tmp_path)
+    assert writer.write({"state": digest.WRITING}) is None
+    kept = w.Writer(model, Documents(many_documents()), tmp_path).write(writer.kept)
+    assert kept["state"] == digest.READY
+    assert sum(1 for system, _user in model.asked if system == w.WHAT_THEY_ARE_MANY) == 1, "the plan is not asked again"
+    assert any("These are 108 documents." in user for _system, user in model.asked)
+
+
+def test_a_prompt_the_engine_does_not_ask_is_made_shorter_and_asked_again(modules, tmp_path, capsys):
+    """The list is counted in characters and the window is of tokens: names of many tokens a character."""
+    w, digest, _bus = modules
+    model = Counting(w, window=5200)
+    kept = w.Writer(model, Documents(many_documents()), tmp_path).write({"state": digest.WRITING})
+    assert kept["state"] == digest.READY
+    assert len(model.refused) == 1, "made shorter by as much as it was over, and some: once is enough"
+    plan = [user for system, user in model.asked if system == w.WHAT_THEY_ARE_MANY]
+    assert len(plan) == 1 and len(plan[0]) < w.ABOUT_MANY_CHARS - 3 * model.refused[0]
+    assert "\n108. DOC107_record_of_the_matter.pdf" in plan[0], "every document is still in it"
+    assert f"[digest] What she was given was {model.refused[0]} tokens too long for her to be asked: it is made shorter" in capsys.readouterr().out
+
+
+def test_documents_too_many_to_be_listed_fail_as_that_and_not_as_nothing_to_look_into(modules, tmp_path, capsys):
+    w, digest, _bus = modules
+    model = Counting(w)
+    kept = w.Writer(model, Documents(many_documents(900)), tmp_path).write({"state": digest.WRITING})
+    assert kept["state"] == digest.FAILED
+    assert kept["why"] == "the list of the 900 documents is longer than she can take in at once"
+    assert model.asked == [] and len(model.refused) == 1, "by name alone already, it can be made no shorter: not tried again"
+    assert "tokens more than she can be asked" in capsys.readouterr().out
+
+
+def test_a_prompt_that_is_not_asked_fails_the_summary_as_too_long_whatever_the_call(modules, tmp_path):
+    """The puck, 30 December: "a prompt that leaves no room for its answer is not asked (1441 tokens
+    over)", and the summary failed as "she could not tell what to look into"."""
+    w, digest, _bus = modules
+
+    def refuses_the_plan(system, user, tokens):
+        raise w.TooLong(1441)
+
+    kept = w.Writer(refuses_the_plan, Documents(), tmp_path).write({"state": digest.WRITING})
+    assert kept["state"] == digest.FAILED and kept["why"] == "the list of the 3 documents is longer than she can take in at once"
+    model = Model(w)
+
+    def refuses_a_section(system, user, tokens):
+        if user.startswith("["):
+            raise w.TooLong(188)
+        return model(system, user, tokens)
+
+    kept = w.Writer(refuses_a_section, Documents(), tmp_path).write({"state": digest.WRITING})
+    assert kept["state"] == digest.FAILED and kept["why"] == "what she was to read for it at once is longer than she can take in"
+    assert kept["findings"] and not kept.get("sections"), "not kept as ready with sections of nothing"
+
+
+def test_the_digester_fails_a_summary_whose_prompt_the_engine_does_not_ask_and_asks_it_once(modules, tmp_path, capsys):
+    w, digest, bus = modules
+    asked = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0, refused=None):
+        asked.append(system)
+        refused(1441)               # as the engine does, and gives nothing
+        return ""
+
+    d, _clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    id = d.look()
+    kept = digest.Digests(digest.folder(data)).one(id)
+    assert kept["state"] == digest.FAILED and kept["why"] == "the list of the 3 documents is longer than she can take in at once"
+    assert asked == [w.WHAT_THEY_ARE], "it is the same however often it is asked"
+    assert ("digest.end", {"id": id, "state": digest.FAILED}) in heard
+    out = capsys.readouterr().out
+    assert "could not be finished: the list of the 3 documents is longer than she can take in at once" in out
+    assert "she could not tell what to look into" not in out
+
+
+def test_the_engine_tells_its_caller_that_a_prompt_was_not_asked_and_by_how_much(engine, monkeypatch):
+    import llm.engine as module
+    monkeypatch.setattr(module, "N_CTX", 1000)
+    one = engine((["Hm."], "stop"), (["Yes."], "stop"))
+    over = []
+    one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 4000 + "<think>\n\n</think>\n\n"})()
+    assert one.chat_direct("S.", "U.", max_tokens=100, thinking=2048, refused=over.append) == ""
+    assert over == [len("x" * 4000 + "<think>\n\n</think>\n\n") // 4 + 100 + 48 - 1000] and one._llm.prompts == []
+    one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 400 + "<think>\n\n</think>\n\n"})()
+    assert one.chat_direct("S.", "U.", max_tokens=100, thinking=200, refused=over.append) == "Yes." and len(over) == 1, \
+        "one that is asked is not said to be refused"
+    # ... and a model given its chat as ChatML, which llama-cpp-python itself refuses
+    one = engine(formatter=False)
+
+    def too_long(**how):
+        raise ValueError("Requested tokens (9633) exceed context window of 8192")
+
+    one._llm.create_chat_completion = too_long
+    assert one.chat_direct("S.", "U.", refused=over.append) == "" and over[-1] == 1441
+    assert one.chat_direct("S.", "U.") == "", "nobody to tell: as it was"

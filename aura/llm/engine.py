@@ -49,6 +49,7 @@ LLM_MODEL_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
 # that ran out of tokens is ended with (Qwen's own words for it).
 _THOUGHT_NOTHING = "<think>\n\n</think>\n\n"
 _THINKS_AT_LEAST = 128      # with less room than this left for a thought, the model is not asked to think
+_TOO_LONG = re.compile(r"Requested tokens \((\d+)\) exceed context window of (\d+)")     # llama-cpp-python's words
 _OUT_OF_THOUGHT = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now."
 # A thought that runs out is ended where its last whole line ends, or its last sentence, when that is in its
 # second half: the 9B's thoughts for the summary report all ran out (15 of 15, the Mac, 26 December), 13 in the
@@ -3189,6 +3190,7 @@ class LLMEngine:
         again: bool = True,
         until=None,
         thinking: int = 0,
+        refused=None,
     ) -> str:
         """One reply, whole, to a prompt of the caller's own: no instructions,
         no passages, no history. For the lines the boot conversation and the
@@ -3205,7 +3207,12 @@ class LLMEngine:
         and only what it writes after is given back: for the summary report,
         written by night with nobody waiting (llm/digest_writer.py). Only for
         a model given its chat as its own file says; else it is not asked to.
-        "" if the model is not loaded or fails.
+        "" if the model is not loaded or fails. A prompt that leaves no room
+        for its answer in the context is not asked, and that is "" as well:
+        `refused(tokens over)` is then called, so that a caller can tell it
+        from an answer of nothing (the summary report of 108 documents, 30
+        December, was 1,441 tokens over at its first call and ended as "she
+        could not tell what to look into").
         """
         if not self._loaded or self._llm is None:
             return ""
@@ -3220,7 +3227,7 @@ class LLMEngine:
         try:
             with gpu_lock:
                 if thinking and self._formatter is not None:
-                    return self._thought(messages, max_tokens, temperature, until, thinking)
+                    return self._thought(messages, max_tokens, temperature, until, thinking, refused)
                 if until is not None:
                     text = ""
                     for chunk in self._llm.create_chat_completion(messages=messages, max_tokens=max_tokens,
@@ -3238,6 +3245,9 @@ class LLMEngine:
                 )
         except Exception as e:
             print(f"[llm_engine] chat_direct error: {e}")
+            over = _TOO_LONG.search(str(e))         # llama-cpp-python's own refusal, of a prompt given as a chat
+            if over and refused is not None:
+                refused(max(1, int(over.group(1)) - int(over.group(2))))
             return ""
         finally:
             if again:
@@ -3247,7 +3257,7 @@ class LLMEngine:
         except Exception:
             return ""
 
-    def _thought(self, messages: list, max_tokens: int, temperature: float, until, thinking: int) -> str:
+    def _thought(self, messages: list, max_tokens: int, temperature: float, until, thinking: int, refused=None) -> str:
         """chat_direct with the model thinking first (Qwen3.5's own way: the prompt ends in an open
         <think>). It thinks as far as `thinking` tokens, or as far as the context leaves room for
         after the answer's `max_tokens`, and with too little room for that it does not think. A
@@ -3259,6 +3269,8 @@ class LLMEngine:
         room = N_CTX - len(self._llm.tokenize(closed.encode(), special=True)) - max_tokens - 48
         if room < 0:
             print(f"[llm_engine] chat_direct: a prompt that leaves no room for its answer is not asked ({-room} tokens over)")
+            if refused is not None:
+                refused(-room)
             return ""
 
         def written(prompt: str, most: int, stop: list) -> tuple:

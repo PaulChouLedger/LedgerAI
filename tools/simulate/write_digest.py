@@ -58,8 +58,12 @@ def run(scenario: Path, out: Path, maps: bool, index: Path = None, begun: dict =
 
     def asked(system: str, user: str, tokens: int) -> str:
         from llm import digest_writer as w
-        return llm_engine.chat_direct(system, user, max_tokens=tokens, thinking=w.THINKS_TOKENS,
-                                      temperature=w.THINKS_TEMPERATURE if w.THINKS_TOKENS else 0.0)
+        over = []
+        answer = llm_engine.chat_direct(system, user, max_tokens=tokens, thinking=w.THINKS_TOKENS,
+                                        temperature=w.THINKS_TEMPERATURE if w.THINKS_TOKENS else 0.0, refused=over.append)
+        if over:
+            raise w.TooLong(over[0])
+        return answer
 
     writer = Writer(asked, api.Documents(data), data,
                     lambda step, done: tell(f"  {step}: {done} %"))
