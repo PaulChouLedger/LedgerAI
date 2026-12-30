@@ -1220,6 +1220,21 @@ def as_said(name: str) -> str:
     return " ".join(re.sub(r"[_\-]+", " ", name.replace("&", " and ")).lower().split())
 
 
+# What asks what a document he names is, or comes to (WHAT_IT_COMES_TO: its subject, its purpose, its main
+# point, what to take away from it), is given the document's first passages, OPENS_WITH of them, before the
+# others, and as many fewer of the document's passages that score lowest, so that it is no more to read. A
+# document says what it is where it begins, and the passages that score best are of whatever has the
+# question's words: of a long file of a case those are what it quotes of other records. Of the 280 facts of
+# their own that the documents of the case's 100 direct questions have, 241 were given without this, 245
+# with two of the first passages, 266 with three and 268 with four; ten questions had none of them for no
+# other reason. Not when it is given the document's map or the whole of it. 0: never.
+WHAT_IT_COMES_TO = re.compile(r"\bsubject(?: matter)?(?= (?:of|and)\b)|\btake-?aways?\b|\b(?:purpose|point|gist|thrust) of\b|\bbottom line\b"
+                              r"|\b(?:main|key|principal|central|overall|chief) (?:points?|ideas?|arguments?|messages?|claims?|"
+                              r"findings?|conclusions?|subject|purpose)\b|\bwhat (?:kind|sort|type) of (?:document|file|paper)\b",
+                              re.IGNORECASE)
+OPENS_WITH = 4
+
+
 def named_document(said: str, files: list) -> Optional[str]:
     """The one of `files` that `said` names by the words of its name, or None. A word after "the",
     "this", "that" or "my" that ends one of the name's ("the paper" of "Whitepaper") names it too; of
@@ -1919,6 +1934,18 @@ class LLMEngine:
             found, marks = ends + [passage for passage, _ in kept], [""] * len(ends) + [mark for _, mark in kept]
             print(f"[llm_engine] It asks how a conversation {'began' if AT_THE_START.search(said) else 'ended'}: "
                   f"{len(ends)} of its {'first' if AT_THE_START.search(said) else 'last'} passage(s) come first")
+        # ... and what asks what a document it names is or comes to, the passages that document opens with
+        opens = [] if whole or in_short or nearest_only or ends else self._as_it_opens(said, asked)
+        if opens:
+            have = {(passage.file, passage.text) for passage in found}
+            first = {(passage.file, passage.text) for passage in opens}
+            kept = [(passage, mark) for passage, mark in zip(found, marks) if (passage.file, passage.text) not in first]
+            of_it = sorted((at for at, (passage, _mark) in enumerate(kept) if passage.file == opens[0].file),
+                           key=lambda at: kept[at][0].score)
+            less = set(of_it[:len(first - have)])
+            kept = [one for at, one in enumerate(kept) if at not in less]
+            found, marks = opens + [passage for passage, _ in kept], [""] * len(opens) + [mark for _, mark in kept]
+            print(f"[llm_engine] It asks what a document it names comes to: the {len(opens)} passage(s) it opens with come first")
         # with where each stands in its document, when the index says: "policy.pdf (page 3, paragraphs 2 to 4) 0.86"
         # ... and of those found by the question's words, that they were: "... 0.70 by its words"
         print("[llm_engine] Passages: " + (", ".join(
@@ -2395,6 +2422,17 @@ class LLMEngine:
                    else f"its last messages, up to {day}, which is when it ended") if day else ""
         return [dataclasses.replace(passage, heading=heading) if heading else passage
                 for passage in self._search.ends_of(of[0], said, bool(start), AT_ITS_ENDS)]
+
+    def _as_it_opens(self, said: str, asked: str) -> list[Found]:
+        """The first passages of the document `said` names, where it asks what that document is or
+        comes to (WHAT_IT_COMES_TO, in words that are not of its name); not of a conversation, whose
+        first messages say nothing of it."""
+        if not OPENS_WITH:
+            return []
+        file = self._named_document(said)
+        if not file or file in self._conversations() or not WHAT_IT_COMES_TO.search(without_its_name(said, file)):
+            return []
+        return self._search.ends_of(file, asked, True, OPENS_WITH)
 
     def _conversations(self) -> tuple:
         """The documents that are a conversation he exported."""

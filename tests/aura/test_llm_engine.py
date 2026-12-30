@@ -3779,6 +3779,53 @@ def test_what_asks_after_a_chief_by_the_title_is_also_given_what_has_that_title_
     assert "paper.pdf 0.50 by its words" in capsys.readouterr().out
 
 
+def a_long_file():
+    """A filing that says what it is in its first passages and then quotes other records, which score better."""
+    return ([passage(f"Opening {n}: the owner asks for his deposit back.", file="Joint Letter.pdf", score=0.4 + n / 100) for n in range(5)]
+            + [passage(f"Quoted record {n}.", file="Joint Letter.pdf", score=0.6 + n / 100) for n in range(20)])
+
+
+def asked_of_a_long_file(rule, said, found=None, **more):
+    engine = engine_with(rule, Model(), found if found is not None else
+                         [*sorted(a_long_file()[-5:], key=lambda one: -one.score), passage("Rent is 900.", file="Lease.pdf", score=0.75)])
+    engine._search.documents = {"Joint Letter.pdf": a_long_file()}
+    for name, value in more.items():
+        setattr(engine._search, name, value)
+    return [(one.file, one.text) for one in engine.find(said, [])]
+
+
+def test_asked_what_a_document_comes_to_she_is_given_what_it_opens_with_and_no_more_to_read(rule, capsys):
+    """The case file of 29 December: ten of its direct questions were given their document's quotations
+    of other records and none of what it says itself, which stands in its first passages."""
+    before = asked_of_a_long_file(rule, "What does the joint letter quote?")
+    capsys.readouterr()
+    given = asked_of_a_long_file(rule, "What is the principal subject and key takeaway of the joint letter?")
+    opening = [("Joint Letter.pdf", one.text) for one in a_long_file()[:rule.OPENS_WITH]]
+    assert given[:rule.OPENS_WITH] == opening
+    assert len(given) == len(before), "as many fewer of its others"
+    assert ("Joint Letter.pdf", "Quoted record 19.") in given, "the best of the others stays, the lowest go"
+    assert ("Lease.pdf", "Rent is 900.") in given, "another document's passages are not what makes room"
+    assert "It asks what a document it names comes to: the 4 passage(s) it opens with come first" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said, opens", [
+    ("What is the purpose of the joint letter?", True), ("What's the bottom line in the joint letter?", True),
+    ("What kind of document is the joint letter?", True), ("What is the main argument of the joint letter?", True),
+    ("Who signed the joint letter?", False), ("What does the joint letter say about the deposit?", False),
+    ("What is the bottom line?", False)])
+def test_only_what_asks_what_a_document_it_names_comes_to_is_given_its_opening(rule, said, opens):
+    given = asked_of_a_long_file(rule, said)
+    assert (given[:1] == [("Joint Letter.pdf", "Opening 0: the owner asks for his deposit back.")]) is opens
+
+
+def test_the_opening_is_not_given_with_the_documents_map_nor_when_that_is_switched_off(rule, monkeypatch):
+    said = "What are the main points and the purpose of the joint letter?"
+    given = asked_of_a_long_file(rule, said, maps={"Joint Letter.pdf": "It is about a deposit."})
+    assert given == [("Joint Letter.pdf", "It is about a deposit.")]
+    monkeypatch.setattr(rule, "OPENS_WITH", 0)
+    assert "Opening" not in str(asked_of_a_long_file(rule, "What is the purpose of the joint letter?"))
+
+
 def a_whole_conversation():
     days = ["14 June 2025", "3 July 2025", "1 March 2026", "2 March 2026", "9 October 2026", "10 October 2026"]
     return [passage(f"{day}, 09:00, Tobias Renner: Message of {day}.", file="messages.html", heading=day[-4:], score=0.0)
