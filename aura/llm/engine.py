@@ -321,13 +321,29 @@ SUBJECT_LEADS = 0.0
 # her, and of three turns about a sofa and one about a washing machine she took "it" for the sofa with
 # the washing machine's passages first. False: not told.
 SUBJECT_IS_SAID = True
+# What only asks for more of what she just said, and says nothing of what: "Yes, tell me more.", "Go on.",
+# "Keep going.", "What else?", "Sure, give me the rest." It goes on with the conversation (POINTS_BACK) and
+# is a request (REQUEST), so it is searched for as the conversation and given its passages. Until 31
+# December it was neither, the nearest passage to "Yes, tell me more." was 0.53, and it was given nothing:
+# asked so after each of the case's hard 40 (the 9B, the Mac), she had no passage for any of the 40 and
+# answered "I am well, thank you", said the time, or gave figures no document has ("a $1,200 refund").
+# With it each of the 40 was given the case's passages and went on with the records: the two turns came
+# to 97 of 142 points, by two blind readers and a third for their 6 disputes, where the one answer had 91,
+# with one answer not to be relied on in either. "Tell me more about the plumber." says what it is about,
+# and is weighed as any question. No question of the other sets is one of these. None: as it was.
+ASKS_FOR_MORE = (
+    r"^\W*((yes|yeah|yep|sure|okay|ok|please|alright|all right|great|good|and|so|go ahead)\b\W*)*"
+    r"((please )?(tell|give|show) me (some )?(more|the rest)( of (it|that|them))?|tell me more about (it|that|them|this)"
+    r"|go on|keep going|carry on|continue|more|the rest|what else|anything else|and then|then what|go ahead)"
+    r"(\W+(please|then|thanks|thank you))?\W*$")
 # What makes a question one that goes on with what was said: a word that points back at it, a beginning
 # or a word that only means something after it ("And the driving licence?", "What about Elena?", "Who
-# else?"), or a question word alone ("Why?").
+# else?"), a question word alone ("Why?"), or a request for more (ASKS_FOR_MORE).
 POINTS_BACK = re.compile(
     r"\b(he|him|his|she|her|hers|it|its|they|them|their|theirs|that|this|these|those)\b"
     r"|^\W*(and|or|but|so|also|what about|how about)\b|\b(else|other|others|another|same|instead)\b"
-    r"|^\W*(why|when|where|who|which|what|how (much|many|long|often|far|old))\W*$", re.IGNORECASE)
+    r"|^\W*(why|when|where|who|which|what|how (much|many|long|often|far|old))\W*$"
+    + (f"|{ASKS_FOR_MORE}" if ASKS_FOR_MORE else ""), re.IGNORECASE)
 # "This month" and "this year" point at the calendar and not at what was said (A_TIME, taken out before
 # POINTS_BACK is looked for): on the Orin NX on 15 December "Great. Now summarize my expenses for this
 # month.", asked after a question about a paper, was searched for as the conversation for its "this",
@@ -417,7 +433,8 @@ REQUEST = re.compile(
     r"(?:^|[.!?]\s)\W*((and|so|okay|ok|well|please|hey|aura|just|now|then|great|good|right|alright)\b\W*)*("
     r"(what |who |when |where |which |how much |how many )?(can|could|would|will|do|did) you (please |just |maybe )?"
     rf"({_TELLS}|know|have|see|remember)\b"
-    rf"|{_TELLS}\b|i (want|need|would like|'d like) you to\b)", re.IGNORECASE)
+    rf"|{_TELLS}\b|i (want|need|would like|'d like) you to\b)"
+    + (f"|{ASKS_FOR_MORE}" if ASKS_FOR_MORE else ""), re.IGNORECASE)
 ASKS = re.compile(
     r"\?|\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|whats|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has"
     r"|had|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b", re.IGNORECASE)

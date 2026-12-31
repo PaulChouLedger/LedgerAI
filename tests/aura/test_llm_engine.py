@@ -879,6 +879,26 @@ def test_a_follow_up_that_says_little_by_itself_is_searched_for_as_the_conversat
             "which it says little without\n") in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("said", ["Yes, tell me more.", "Go on.", "Okay, keep going.", "What else?", "More, please.",
+                                  "Sure, give me the rest.", "Tell me more about it.", "And then?"])
+def test_what_only_asks_for_more_is_given_the_conversations_passages(rule, capsys, said):
+    """Asked "Yes, tell me more." after each of the case's hard 40 (the 9B, the Mac, 31 December), she was given
+    nothing for any of them, its nearest passage being 0.53 and it asking for nothing, and answered "I am well,
+    thank you", said the time, or gave figures no document has. Now it goes on with the conversation."""
+    with_them = " ".join([*FOUNDERS, said])
+    engine = engine_with(rule, Model(), {said: scored(0.53, 0.52), with_them: about_the_founders(0.78)})
+    engine._search.of_its_words = {said: 1.0}
+    assert files(engine.find(said, FOUNDERS))[:4] == ["7.txt", "8.txt", "9.txt", "10.txt"]
+    assert "Passages: none" not in capsys.readouterr().out
+    assert rule.POINTS_BACK.search(said) and rule.REQUEST.search(said)
+
+
+@pytest.mark.parametrize("said", ["Tell me more about the plumber.", "Yes.", "Yes, please.", "Thank you.", "No more.",
+                                  "Who else?", "More money would help.", "Continue the lease?"])
+def test_what_says_what_it_wants_or_asks_for_nothing_is_no_request_for_more(rule, said):
+    assert not re.search(rule.ASKS_FOR_MORE, said, re.IGNORECASE)
+
+
 @pytest.mark.parametrize("question, alone, with_the_others, first", [
     # it points back, and the conversation's search is a tenth better or more
     (EACH, 0.62, 0.72, "7.txt"),
