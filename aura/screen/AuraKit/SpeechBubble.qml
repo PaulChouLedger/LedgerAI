@@ -3,6 +3,8 @@
 // the latest are shown, as many as fit, after an ellipsis: what was said last is what the user is waiting to see.
 // (With `keepsTheEnd` off it is the first that are shown, before an ellipsis: a sentence Aura is saying is read
 // from its beginning.) So the bubble never grows past `widest` by `tallest`, whatever it is given.
+// With `keepsTheEnd` off a bubble that is full can be read on: `forward()` begins it a line further on, `back()` a
+// line further back, and what is before its first line is then an ellipsis too (`from`, `more`).
 // Without words it shows three dots that move: the words are still to come.
 //     SpeechBubble { backdrop: field; words: "Who is the plumber?"; pale: true; x: 130; y: 318 }
 import QtQuick
@@ -21,6 +23,9 @@ GlassSurface {
     property real tallest: 250
     readonly property real padding: 48       // left and right of the words
     readonly property real paddingAbove: 28  // above and below them
+    property int from: 0                     // where in the words it begins: 0, or a line's beginning it was read on to
+    property bool more: false                // there are words after what it shows
+    property var starts: []                  // where it began before each step forward, for the steps back
     readonly property bool waiting: words === ""
     readonly property real least: 112        // as high as one line of words makes it
     readonly property color ink: pale ? Look.dark : Look.ink
@@ -42,6 +47,14 @@ GlassSurface {
         }
     }
     Type {
+        // The same words on lines of the same width, with nothing left out: where its second line begins.
+        id: lines
+        visible: false
+        width: type.width
+        size: type.size; weight: Look.strong
+        wrapMode: Text.Wrap
+    }
+    Type {
         id: type
         visible: !bubble.waiting
         // The room the words may take; the bubble is drawn round what they do take.
@@ -59,10 +72,14 @@ GlassSurface {
     // than one line at its end only and does not say where: the type says whether a text fits (`truncated`)
     // as soon as it is given one, so the longest piece that fits beside an ellipsis is found by halving.
     function fit() {
-        type.text = words
+        if (from >= words.length) { from = 0; starts = [] }
+        const all = keepsTheEnd || from === 0 ? words : "…" + words.slice(from)
+        type.text = all
+        more = false
         if (!type.truncated)
             return
-        const piece = keepsTheEnd ? n => "…" + words.slice(words.length - n) : n => words.slice(0, n) + "…"
+        more = !keepsTheEnd
+        const piece = keepsTheEnd ? n => "…" + all.slice(all.length - n) : n => all.slice(0, n) + "…"
         let fits = 0
         for (let tooLong = words.length; tooLong - fits > 1; ) {
             const n = (fits + tooLong) >> 1
@@ -71,14 +88,49 @@ GlassSurface {
         }
         // Whole words, when there is one whole: the piece begins with one, or ends with one.
         if (keepsTheEnd) {
-            const from = words.length - fits
-            const space = words[from - 1] === " " ? from - 1 : words.indexOf(" ", from)
-            type.text = "…" + ((space < 0 ? "" : words.slice(space).trim()) || words.slice(from))
+            const begins = all.length - fits
+            const space = all[begins - 1] === " " ? begins - 1 : all.indexOf(" ", begins)
+            type.text = "…" + ((space < 0 ? "" : all.slice(space).trim()) || all.slice(begins))
         } else {
-            const space = words[fits] === " " ? fits : words.lastIndexOf(" ", fits - 1)
-            type.text = ((space < 0 ? "" : words.slice(0, space).trim()) || words.slice(0, fits)) + "…"
+            const space = all[fits] === " " ? fits : all.lastIndexOf(" ", fits - 1)
+            type.text = ((space < 0 ? "" : all.slice(0, space).trim()) || all.slice(0, fits)) + "…"
         }
     }
+
+    // A line further on: it begins where its second line begins now.
+    function forward() {
+        if (!more)
+            return
+        const shown = from === 0 ? words : "…" + words.slice(from)
+        const offset = from === 0 ? 0 : from - 1        // where in the words the shown text's first letter is
+        let one = 1
+        for (let tooLong = shown.length; tooLong - one > 1; ) {
+            const n = (one + tooLong) >> 1
+            lines.text = shown.slice(0, n)
+            if (lines.lineCount > 1) tooLong = n; else one = n
+        }
+        // The second line begins with the word the first could not take whole, or straight after a space.
+        let next = one
+        if (shown[next] !== " " && shown[next - 1] !== " ") {
+            const space = shown.lastIndexOf(" ", next - 1)
+            if (space > 0) next = space + 1
+        }
+        while (shown[next] === " ") next++
+        if (offset + next <= from || offset + next >= words.length)
+            return
+        starts = starts.concat([from])
+        from = offset + next
+        fit()
+    }
+    // A line further back: where it began before the last step forward.
+    function back() {
+        if (starts.length === 0)
+            return
+        from = starts[starts.length - 1]
+        starts = starts.slice(0, -1)
+        fit()
+    }
+    readonly property real line: lines.font.pixelSize * 1.2     // about the height of a line, for a finger's steps
     property bool ready: false
     Component.onCompleted: { ready = true; fit() }
     onWordsChanged: if (ready) fit()

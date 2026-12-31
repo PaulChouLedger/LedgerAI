@@ -52,6 +52,19 @@ def test_the_conversation_is_cleared_when_it_is_over():
     assert told.face.shows()["mode"] == "rest" and turns(told) == []
 
 
+def test_a_finger_reading_the_conversation_keeps_it_on_the_face():
+    """A long answer is read on with a finger (the user, 31 December), which takes longer than the seconds after it."""
+    told = Told()
+    told.question("Who is the plumber?").says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")
+    for _ in range(3):
+        told.wait(STAYS_AFTER_AN_ANSWER_S - 1)
+        told.face.touched()
+    told.wait(STAYS_AFTER_AN_ANSWER_S - 1)
+    assert told.face.shows()["mode"] == "after" and len(turns(told)) == 2
+    told.wait(2)
+    assert told.face.shows()["mode"] == "rest" and turns(told) == [], "left alone, it goes as before"
+
+
 def test_the_conversation_is_cleared_when_she_goes_to_sleep():
     told = Told()
     told.question("Who is the plumber?").says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")

@@ -1199,12 +1199,19 @@ def test_before_the_words_come_a_bubble_shows_its_dots_and_is_small(tmp_path):
 
 @needs_the_environment
 @pytest.mark.parametrize("said", SAID.keys())
-def test_whatever_is_said_it_is_shown_whole(tmp_path, said):
-    """Nothing is cut (the user, 30 December: "conversation bubbles get cut off"): a bubble is as tall as its
-    words, and the list scrolls."""
-    assert drawn(tmp_path, mode="listening", heard=SAID[said])[1]["heard"] == SAID[said]
-    assert drawn(tmp_path, mode="speaking", heard=QUESTION, answer=ANSWERED.get(said, SAID[said]))[1]["answer"] == \
-        ANSWERED.get(said, SAID[said])
+def test_a_bubble_shows_its_beginning_and_what_does_not_fit_ends_in_an_ellipsis(tmp_path, said):
+    """It grows with its words until it is as tall as the list, and then shows its beginning and an ellipsis; a
+    finger reads it on (the user, 31 December; tests/ui/test_screen_conversation.py moves it)."""
+    for shows, name, words in (({"mode": "listening", "heard": SAID[said]}, "heard", SAID[said]),
+                               ({"mode": "speaking", "heard": QUESTION, "answer": ANSWERED.get(said, SAID[said])}, "answer",
+                                ANSWERED.get(said, SAID[said]))):
+        found, shown = drawn(tmp_path, **shows)
+        if said in ("a word", "a question", "a long question", "a sentence"):
+            assert shown[name] == words, "what fits is shown whole"
+        else:
+            assert shown[name] == words or (shown[name].endswith("\u2026") and words.startswith(shown[name][:-1])
+                                            and len(shown[name]) > 100), shown[name]
+        assert found[name][3] <= ROOM[1] - ROOM[0] and found[name][1] >= ROOM[0], "the whole bubble in the room, its beginning in view"
 
 
 @needs_the_environment
@@ -1214,7 +1221,7 @@ def test_the_turns_before_stay_above_and_the_newest_is_in_view(tmp_path):
     found, words = drawn(tmp_path, mode="listening", before=before)
     assert words["heard"] == "" and found["heard"][1] + found["heard"][3] <= ROOM[1], "his dots, at the bottom, in view"
     assert found["answer"][1] < found["heard"][1], "her answer before is seen above it, the last she said"
-    assert words["answer"] == ANSWERED["a long sentence"]
+    assert ANSWERED["a long sentence"].startswith(words["answer"].rstrip("\u2026")), "from its beginning"
     found, words = drawn(tmp_path, mode="speaking", heard="And on Saturdays?", answer=ANSWER, before=before)
     assert (words["heard"], words["answer"]) == ("And on Saturdays?", ANSWER)
     stays_on_the_face(found)

@@ -990,10 +990,13 @@ class Face:
 
     def touched(self) -> None:
         """The user touched the page that is open: it stays. The pages of
-        the first setup stay until they are gone through."""
+        the first setup stay until they are gone through. And a conversation
+        on the face after its answer stays while a finger reads it."""
         stays = (float("inf") if self.setup else SOUND_STAYS_S if self.page == "sound"
                  else PORTAL_STAYS_S if self.page == PORTAL else PAGE_STAYS_S)
         self._page_closes_at = self._now() + stays
+        if self.mode == "after" and (self.answer or self._before):
+            self._rests_at = max(self._rests_at, self._now() + STAYS_AFTER_AN_ANSWER_S)
 
     def choose(self, name: str) -> None:
         """The user tapped a network in the list. The one the device is on

@@ -729,6 +729,14 @@ Item {
             model: ListModel { id: turnsSaid }
             property bool follows: true
             readonly property Item behind: backdrop     // a row's own `backdrop` would be the bubble's
+            // Where a bubble is cut at the top of the list: not only are there turns above (a bubble that is full fills
+            // the list, and its first words are not to be under the fade).
+            // How much of it is seen: the fade is no taller, so that it lies over that bubble and no other.
+            readonly property real cutAbove: {
+                contentHeight
+                const row = itemAt(0, contentY + 1)
+                return row !== null && row.y < contentY - 1 ? row.y + row.height - contentY : 0
+            }
             onMovementStarted: { follows = false; face.touched() }
             onMovementEnded: follows = atYEnd
             onContentHeightChanged: if (follows) positionViewAtEnd()
@@ -744,23 +752,60 @@ Item {
                     objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "before"
                     backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
                     followsMovement: true
+                    // It grows with the words until it is as tall as the list, its type as it is; then it shows its
+                    // beginning and ends in an ellipsis, and a finger reads it on (the user, 31 December).
                     words: turn.says; keepsTheEnd: false
-                    widest: 716; tallest: 4000
+                    widest: 716; tallest: conversation.height; smallest: size
                     x: turn.who === "user" ? 0 : turn.width - width
+                    DragHandler {
+                        // On a bubble that is full a finger moves its words a line at a time; what the words cannot
+                        // take, at their beginning or their end, moves the list.
+                        objectName: "reads on"
+                        target: null; xAxis.enabled: false
+                        enabled: bubble.more || bubble.from > 0
+                        grabPermissions: PointerHandler.TakeOverForbidden
+                        dragThreshold: 1                // before the list's own: the list would take the finger first
+                        property real used: 0
+                        onActiveChanged: {
+                            used = 0
+                            if (active) { conversation.follows = false; face.touched() }
+                            else conversation.follows = conversation.atYEnd && !bubble.more
+                        }
+                        // How far the finger has gone in the bubble's terms (the face may be drawn at another size).
+                        readonly property real gone: bubble.mapFromItem(null, 0, centroid.scenePosition.y).y
+                                                     - bubble.mapFromItem(null, 0, centroid.scenePressPosition.y).y
+                        onGoneChanged: {
+                            if (!active)
+                                return
+                            for (let moved = true; moved; ) {
+                                const d = gone - used
+                                moved = false
+                                if (d <= -bubble.line && bubble.more) { bubble.forward(); used -= bubble.line; moved = true }
+                                else if (d >= bubble.line && bubble.from > 0) { bubble.back(); used += bubble.line; moved = true }
+                                else if ((d < 0 && !bubble.more) || (d > 0 && bubble.from === 0)) {
+                                    const end = conversation.originY + Math.max(0, conversation.contentHeight - conversation.height)
+                                    conversation.contentY = Math.max(conversation.originY, Math.min(end, conversation.contentY - d))
+                                    used = gone
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         // More of it above: the top of the list fades into the black, so a bubble is seen to go on up there.
         Item {
             objectName: "more above"
-            x: conversation.x; y: conversation.y; width: conversation.width; height: 64
-            visible: conversation.visible && !conversation.atYBeginning
+            x: conversation.x; y: conversation.y; width: conversation.width
+            height: conversation.cutAbove < 24 ? conversation.cutAbove + 20 : Math.min(64, conversation.cutAbove)    // rows are 24 apart
+            visible: conversation.visible && conversation.cutAbove > 0
             opacity: conversation.opacity
             Rectangle {
                 anchors.fill: parent
                 gradient: Gradient {
                     GradientStop { position: 0; color: "black" }
-                    GradientStop { position: 1; color: "transparent" }
+                    // A sliver of a bubble is no more than a line at the list's edge: it is covered whole.
+                    GradientStop { position: 1; color: conversation.cutAbove < 24 ? "black" : "transparent" }
                 }
             }
         }
