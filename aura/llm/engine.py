@@ -1100,6 +1100,31 @@ START_BROAD = ("[I am asking for an overview: start broad. Say which parts or ti
 # Evidence Forensic Note"). None: not told.
 WHAT_THEY_ESTABLISH = re.compile(r"\b(evidence|prove[sn]?|proved|unproven|conclusive(ly)?|establish(es)?"
                                  r"|(records?|documents|files|papers) (show|say|tell)|known about)\b", re.IGNORECASE)
+# What asks what one document is about, its subject or its takeaway (WHAT_IT_IS_ABOUT), and names one of the
+# documents found (its_own), is given that document's passages alone, without the sentences that stand in many
+# of the documents (Search.is_common), and is told with them to say what the document is and whose, and then
+# each thing it says itself (WHAT_IT_SAYS). Asked "What is the principal subject and key takeaway of ...?" she
+# answered in one sentence, "The principal subject is ..., and the key takeaway is ...", gave a theme ("a
+# simulated legal case") for what the document is, one of its two takeaways, and the notice every file of the
+# set carries for the other. On the case file of 31 December, its 98 such questions, the 9B, with the same
+# passages found each time, two blind readers and a third where they differed, of the 275 points a right answer
+# must have that were in what she was given: 188 (68 %) before; 243 (88 %) told so with the passages of every
+# document found, 9.4 s to the first sentence where it had been 9.7; and with that document's passages alone,
+# without the sentences many documents have, 256 (93 %), every point in 81 answers where it had been 36, 5.2 s
+# to the first sentence. Told so in the instructions instead, 77 %, and 72 % told to give every point. The
+# readers held more of what she said unsupported (P 58, M 33, U 7, where it had been 83, 14, 1): every such
+# claim they named stands in the document's own file, in what it quotes of other documents, which the
+# readers' reference did not have. What names several documents or none ("What are my documents about?")
+# and what is answered from a map is not told so. None: not told.
+WHAT_IT_IS_ABOUT = re.compile(r"\b((principal |main |key )?(subject|takeaways?|gist)( and (the )?(principal |main |key )?"
+                              r"(subject|takeaways?|gist))? of|main points? (of|in)|what('s| is| are) .{3,120} (all )?about\W*$)", re.IGNORECASE)
+WHAT_IT_SAYS = ("[I am asking what this one document is and what it says. First what kind of document it is, as its title has it, and "
+                "whose it is, or from whom to whom. Then each separate thing it says itself, one short sentence each, with its names, "
+                "figures and dates whole, and what it says is disputed, missing or not established about that very thing. Leave out the "
+                "notices that any such document has: that it is an example or a simulation, and general warnings about proof. Say only "
+                "what this document says, not what other documents say, and say a request, a claim or a question in it as a request, a "
+                "claim or a question, not as a fact. Five short sentences at the most, and nothing twice.]")
+
 RECORD_BY_RECORD = ("[I am asking what my records establish. First the answer in a few words. Then what each record that "
                     "bears on it says, one short sentence each: name it by what it is, such as the agreement, the ledger or "
                     "her interview, and give its figures, dates and periods whole. Last, what they leave open or do not "
@@ -1273,6 +1298,18 @@ WHAT_IT_COMES_TO = re.compile(r"\bsubject(?: matter)?(?= (?:of|and)\b)|\btake-?a
                               r"findings?|conclusions?|subject|purpose)\b|\bwhat (?:kind|sort|type) of (?:document|file|paper)\b",
                               re.IGNORECASE)
 OPENS_WITH = 4
+
+
+def its_own(said: str, files: list) -> list:
+    """The files of the one document of `files` that `said` names (named_document): that file, or the files
+    of one name that differ in their ending alone (a ledger as a PDF and as a workbook); [] for none."""
+    one = named_document(said, files)
+    if one:
+        return [one]
+    named, _ = documents_named(said, files)
+    most = max(named.values(), default=0)
+    best = [file for file, count in named.items() if most and count == most]
+    return best if len({re.sub(r"\.[^./]*$", "", file) for file in best}) == 1 else []
 
 
 def named_document(said: str, files: list) -> Optional[str]:
@@ -1490,7 +1527,7 @@ def rewritten(heard: str, written: str) -> list[tuple[str, str]]:
 SAID_ONCE_FROM = 40
 
 
-def _as_passages(found: list[Found]) -> str:
+def _as_passages(found: list[Found], common: Optional[Callable[[str], bool]] = None) -> str:
     """What the search found, as the model is given it; "" for nothing.
 
     What stands under one heading of one file is written once, where the
@@ -1506,6 +1543,7 @@ def _as_passages(found: list[Found]) -> str:
     (CLAUDE.md, "Written as it stands in the document"). A sentence left out
     between two of a paragraph is marked " ... ". A passage that does not
     say where it stands is written whole, before the others of its heading.
+    A sentence `common` says many documents have is left out (Search.is_common).
     """
     if not found:
         return ""
@@ -1518,6 +1556,8 @@ def _as_passages(found: list[Found]) -> str:
         lines = [f"From {file}, {heading}:" if heading else f"From {file}:"]
         lines += [passage.text for passage in passages if not passage.parts]
         sentences = where.each_once([sentence for passage in passages for sentence in where.sentences(passage)])
+        if common:
+            sentences = [one for one in sentences if not common(one.text)]
         if SAID_ONCE_FROM is not None:
             new = [one for one in sentences if len(one.text) <= SAID_ONCE_FROM or " ".join(one.text.split()) not in said]
             said.update(" ".join(one.text.split()) for one in sentences if len(one.text) > SAID_ONCE_FROM)
@@ -2786,14 +2826,25 @@ class LLMEngine:
         if no_such_time:
             print("[llm_engine] She was told that the passages do not name the time that was asked about")
         # ... and to start broad, when a summary of them is asked for and they have the time
-        broad = START_BROAD if START_BROAD is not None and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
+        # ... or, asked what one document is about, given its passages alone and told to say what it is and what it says
+        its = its_own(prompt, list(dict.fromkeys(passage.file for passage in of_documents))) \
+            if WHAT_IT_SAYS is not None and WHAT_IT_IS_ABOUT.search(prompt) and not self.thinks_with \
+            and not any(passage.heading == about.WHOLE_HEADING for passage in found) else []
+        if its:
+            found = [passage for passage in found if passage.file in its]
+            of_documents = [passage for passage in of_documents if passage.file in its]
+            print(f"[llm_engine] Given the passages of {len(its)} file(s) alone ({len(found)}), and told what to say of the document")
+        common = self._search.is_common if its else None
+        broad = START_BROAD if START_BROAD is not None and not its and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
         if broad:
             print("[llm_engine] She was told to start broad")
         # ... and to take them record by record, when it asks what they establish and they are of several
         by_record = RECORD_BY_RECORD if (RECORD_BY_RECORD is not None and not broad and not self.thinks_with
                                          and len({passage.file for passage in of_documents}) > 1
                                          and asks_what_they_establish(prompt, self._search.files())) else ""
-        if by_record:
+        if its:
+            by_record = WHAT_IT_SAYS
+        elif by_record:
             print("[llm_engine] She was told to take them record by record")
         # ... or, asked yes or no of what several of them bear on, what points the other way and what would settle it
         elif OTHER_SIDE is not None and not broad and not self.thinks_with and len({passage.file for passage in of_documents}) > 1 \
@@ -2839,7 +2890,7 @@ class LLMEngine:
                 currency = CURRENCY_SOURCE
             elif workbook and any(p.file != workbook[0].file and sums.mentions_currency(p.text) for p in own):
                 currency = CURRENCY_SOURCE
-            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours, with_tax,
+            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages, common), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, currency, counted, broad, no_such_time, its_month,
                                                                  goes_on_from, judge, by_record) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)

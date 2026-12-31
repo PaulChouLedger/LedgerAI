@@ -115,6 +115,12 @@ class Search:
         # the conversations that have ended: what was put away (`put_away`), the exchanges found again
         # (`recalled`, `last_said`) and the passages that were read then (`read_then`): none, unless a test says
         self.put, self.embedded, self.earlier, self.last, self.then, self.asked_back, self.forgotten = [], 0, [], [], [], [], []
+        # the sentences that stand in many of the documents (`is_common`): none, unless a test says
+        self.common = set()
+
+    def is_common(self, sentence):
+        from llm.library import said_as
+        return said_as(sentence) in self.common
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -2503,6 +2509,77 @@ def test_asked_what_the_records_establish_she_is_told_to_take_them_record_by_rec
                   "its figures, dates and periods whole", "what they leave open or do not have", "five at the most"):
         assert words in rule.RECORD_BY_RECORD
     assert "[llm_engine] She was told to take them record by record" in capsys.readouterr().out
+
+
+def of_a_document(text, file, score=0.6):
+    """A passage of one paragraph of `file`, which says where each of its sentences stands."""
+    from llm.library import Found
+    parts, at, number = [], 0, 1
+    while True:
+        parts.append((at, 1, 1, number))
+        end = text.find(". ", at)
+        if end < 0:
+            break
+        at, number = end + 2, number + 1
+    return Found(file, "", text, score, parts=tuple(parts))
+
+
+NOTICE = "An allegation is not a finding."
+
+
+def a_ledger_and_others():
+    """The passages found for a question about the payment ledger: two of it, as a PDF and as a workbook,
+    and two of other documents, each with the notice every file of the set carries."""
+    return [of_a_document(f"It shows 9,850 in payments. {NOTICE}", "Payment Ledger.pdf", 0.72),
+            of_a_document(f"A 450 payment appears twice. {NOTICE}", "Payment Ledger.xlsx", 0.70),
+            of_a_document(f"The agreement finances 18,000. {NOTICE}", "Financing Agreement.pdf", 0.68),
+            of_a_document(f"He does not recall a schedule. {NOTICE}", "Interview.pdf", 0.66)]
+
+
+def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_told_what_to_say(rule, capsys):
+    """The case file of 31 December: asked the principal subject and key takeaway of a document she answered
+    in one sentence, with a theme for what it is, one of its takeaways, and the notice every file carries
+    for the other; and she said of it what other documents found with it say."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.common = {NOTICE.lower()}
+    list(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert "It shows 9,850 in payments." in said and "A 450 payment appears twice." in said, "the PDF and the workbook of one name"
+    assert "18,000" not in said and "does not recall" not in said, "not what the other documents say"
+    assert NOTICE not in said, "not the sentence that many documents have"
+    assert said.index("appears twice") < said.index(rule.WHAT_IT_SAYS) < said.index("[My question is:")
+    assert rule.RECORD_BY_RECORD not in said
+    for words in ("what kind of document it is", "each separate thing it says itself", "Leave out the notices",
+                  "Say only what this document says", "a request, a claim or a question in it as", "Five short sentences"):
+        assert words in rule.WHAT_IT_SAYS
+    assert "[llm_engine] Given the passages of 2 file(s) alone (2), and told what to say of the document" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said, told", [
+    ("What is the principal subject and key takeaway of the Payment Ledger?", True),
+    ("What is the gist of the financing agreement?", True),
+    ("What are the main points of the interview?", True),
+    ("What is the interview about?", True),
+    ("What are my documents about?", False),            # names no one document
+    ("What is the key takeaway of the minutes?", False),  # names none of those found
+    ("How much was paid on the ledger?", False),         # asks one thing of it
+    ("Summarize the payment ledger.", False),           # a summary starts broad
+])
+def test_only_what_asks_what_one_named_document_is_about_is_told_so(rule, said, told):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.common = {NOTICE.lower()}
+    list(engine.reply(said, []))
+    given = last_of(engine._llm.asked[0][0])
+    assert (rule.WHAT_IT_SAYS in given) is told
+    assert (NOTICE in given) is not told, "the sentence many documents have is left out only so"
+
+
+def test_what_is_answered_from_a_map_is_not_told_what_one_document_says(rule):
+    from llm import about
+    engine = engine_with(rule, Model(), [passage("What it is about, in short.", file="Interview.pdf", heading=about.WHOLE_HEADING, score=0.8),
+                                         *a_ledger_and_others()[3:]])
+    list(engine.reply("What is the interview about?", []))
+    assert rule.WHAT_IT_SAYS not in last_of(engine._llm.asked[0][0])
 
 
 @pytest.mark.parametrize("said, told", [

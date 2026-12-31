@@ -861,3 +861,24 @@ def test_the_sentences_an_answer_rests_on_are_asked_of_the_ingest(data, ingest):
     said = search.said_in("The code is 2749.", found, ALARM_CODE)
     sentence, how_nearly = said[0]
     assert (sentence.text, sentence.file) == ("The code is 2749.", "household_notes.txt") and how_nearly > 0.9
+
+
+def test_a_sentence_that_half_the_documents_have_is_common_and_one_a_few_quote_is_not():
+    """The case file of 31 December: 17 sentences stand in 54 or more of its 108 documents (a notice
+    that it is a simulation), and are what every passage given for a document's takeaway had. What an
+    index or a chronology quotes of another document stands in a few of them, and is what is asked."""
+    def one(file, *sentences):
+        text = " ".join(sentences)
+        parts, at = [], 0
+        for number, sentence in enumerate(sentences, 1):
+            parts.append((at, 1, 1, number))
+            at += len(sentence) + 1
+        return [Found(file, "", text, 0.5, parts=tuple(parts))]
+    of = {f"DOC{n:03}.pdf": one(f"DOC{n:03}.pdf", "An allegation is not a finding.", f"Document {n} says its own thing.")
+          for n in range(1, 11)}
+    of["DOC001.pdf"] += one("DOC001.pdf", "The ledger shows 9,850 in payments.")
+    of["DOC002.pdf"] += one("DOC002.pdf", "The ledger shows 9,850 in payments.")
+    common = library.common_sentences(of)
+    assert common == {"an allegation is not a finding."}
+    assert library.common_sentences(dict(list(of.items())[:4])) == frozenset(), "fewer than COMMON_LEAST documents"
+    assert library.said_as("  An allegation   is not a finding...") == "an allegation is not a finding"

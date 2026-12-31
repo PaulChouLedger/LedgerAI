@@ -77,6 +77,16 @@ OTHERS_WITHIN = 0.1
 # A word with a hyphen in it, standing alone: "M-2057", "INV-1204-2" (not "M-2057" in "M-20571" or "XM-2057").
 HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 
+# A sentence that stands in at least COMMON_SHARE of the documents, and in COMMON_LEAST at the least, says
+# nothing of one of them more than of another: a notice every file of a set carries, a footer, a disclaimer
+# (is_common). In the case file of 31 December, 17 sentences stand in 54 or more of its 108 documents (a
+# notice that it is a simulation and that an allegation is not a finding), and every passage she was given
+# for "What is the principal subject and key takeaway of ...?" had them, so that she gave them back as the
+# takeaway. With a lower share it is not so: indexes, chronologies and matrices quote the other documents,
+# and the sentences in ten or more of the 108 hold 124 of the 277 points those answers must have.
+COMMON_SHARE = 0.5
+COMMON_LEAST = 5
+
 
 def _as_said(name: str) -> str:
     """A folder's name, or a question, as it is said: "Harrow_&_Finch" is "harrow and finch"."""
@@ -133,6 +143,7 @@ class Search:
         self._vector_of: dict = {}                  # ... the vector of each, by the text it is embedded as
         self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
         self._maps: dict = {}                       # file -> its map, where it has one that is written
+        self._common: frozenset = frozenset()       # the sentences that stand in many of the documents (is_common)
 
     def _current(self) -> int:
         """Read the documents as they are now, if they have changed. How many passages there are
@@ -148,6 +159,7 @@ class Search:
                 for one in {*HYPHENED.findall(passage.text), *HYPHENED.findall(passage.heading), *HYPHENED.findall(passage.file)}:
                     hyphened.setdefault(one, {}).setdefault(passage.file, passage)
             self._hyphened = hyphened
+            self._common = common_sentences(self._of)
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
             texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
@@ -162,6 +174,11 @@ class Search:
             print(f"[search] There are {len(self._own)} passages of {len(self._of)} documents"
                   + (f", {len(self._maps)} of them with a map" if self._maps else ""))
         return len(self._own) + len(self._more)
+
+    def is_common(self, sentence: str) -> bool:
+        """Whether `sentence` stands in many of the documents (COMMON_SHARE)."""
+        self._current()
+        return said_as(sentence) in self._common
 
     def ready(self) -> int:
         """Read the documents as they are now and run the embedding model once, and say how many
@@ -492,3 +509,21 @@ class Search:
         """The sentences of the passages in `found` that `answer`, given to `question`, most
         likely rests on, likeliest first (ingest/where.py)."""
         return where.said_in(answer, found, self._documents.embed, question)
+
+
+def said_as(sentence: str) -> str:
+    """`sentence` as it is compared with others: its words, in small letters, without a "..." at its end."""
+    return " ".join(sentence.removesuffix("...").split()).lower()
+
+
+def common_sentences(of: dict) -> frozenset:
+    """The sentences of the passages in `of` (file -> its passages) that stand in COMMON_SHARE of the
+    files, and in COMMON_LEAST at the least, as said_as has them."""
+    least = max(COMMON_LEAST, COMMON_SHARE * len(of))
+    if len(of) < least:
+        return frozenset()
+    count: dict = {}
+    for passages in of.values():
+        for sentence in {said_as(one.text) for passage in passages for one in where.sentences(passage)}:
+            count[sentence] = count.get(sentence, 0) + 1
+    return frozenset(sentence for sentence, files in count.items() if files >= least)
