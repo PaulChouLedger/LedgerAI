@@ -54,8 +54,10 @@ Item {
         // Row by row, so that the list is not made anew under a finger or at each sentence she says.
         for (let i = 0; i < turns.length; i++) {
             const one = { "who": String(turns[i].who), "says": String(turns[i].says) }
-            if (i >= turnsSaid.count) turnsSaid.append(one)
-            else if (turnsSaid.get(i).who !== one.who || turnsSaid.get(i).says !== one.says) turnsSaid.set(i, one)
+            if (i >= turnsSaid.count) {
+                turnsSaid.append(one)
+                if (one.who === "user") conversation.follows = true     // he asks again: the newest words come back
+            } else if (turnsSaid.get(i).who !== one.who || turnsSaid.get(i).says !== one.says) turnsSaid.set(i, one)
         }
         while (turnsSaid.count > turns.length) turnsSaid.remove(turnsSaid.count - 1)
         if (turns.length === 0) conversation.follows = true

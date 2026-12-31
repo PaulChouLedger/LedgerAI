@@ -82,6 +82,7 @@ SAID = ["The plumber is Dev Okafor.", "He came on the third of March to fix the 
 CHARGED = ["He charged one hundred and forty dollars for the visit and the parts.",
            "A visit on a Saturday costs fifty dollars more, the invoice says."]
 LATER = "That was paid on the tenth of March."
+THIRD = "When was the boat launched?"
 
 
 def asked(question, sentences):
@@ -100,6 +101,8 @@ def seen():
             ["look", "dragged back"],
             ["tts.started", {}], ["tts.sentence", {"text": LATER}], ["tts.finished", {}],
             ["look", "she goes on"],
+            ["llm.finished", {}]] + asked(THIRD, ["She was launched in May."]) + [
+            ["look", "asked again"],
             ["llm.finished", {}], ["sleep.begin", {}],
             ["look", "asleep"]]
     ran = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(steps)], capture_output=True, text=True,
@@ -125,6 +128,13 @@ def test_where_the_finger_left_it_it_stays_while_she_goes_on(seen):
     dragged, on = seen["dragged back"], seen["she goes on"]
     assert on["y"] == dragged["y"] and on["rows"] == 4
     assert " ".join(CHARGED + [LATER]) in on["words"], "the new sentence is added to her answer below"
+
+
+def test_asked_again_the_newest_words_come_back_into_view(seen):
+    """The user, 30 December: a new question brings the list back after a finger has moved it."""
+    again = seen["asked again"]
+    assert again["rows"] == 6 and again["at the end"] and again["y"] > seen["she goes on"]["y"] + 100, again
+    assert "She was launched in May." in again["words"]
 
 
 def test_asleep_the_conversation_is_gone(seen):
