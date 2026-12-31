@@ -2531,6 +2531,50 @@ def test_she_is_not_told_so_of_one_document_nor_with_nothing_found_nor_when_that
     assert "record that bears on it" not in last_of(engine._llm.asked[0][0])
 
 
+def test_asked_yes_or_no_of_what_several_records_bear_on_she_is_told_to_say_what_points_the_other_way(rule, capsys):
+    """The case file of 29 December: "Was Daniel Cho paid for event work?" was answered "No, the documents
+    do not show that" and what one record says, where the payroll, the volunteer sheet and what none of
+    them settles were in front of her too."""
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply("Did he repay the loan?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert rule.OTHER_SIDE in said and rule.RECORD_BY_RECORD not in said
+    assert said.index("He does not recall") < said.index(rule.OTHER_SIDE) < said.index("[My question is:")
+    for words in ("do not settle it", "points the other way or is claimed", "what is missing that would settle it"):
+        assert words in rule.OTHER_SIDE
+    assert "[llm_engine] She was told to say what points the other way" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said, told", [
+    ("Did he repay the loan?", True),
+    ("Was the schedule given to him?", True),
+    ("So is the rate in the agreement?", True),
+    ("Has the balance been paid?", True),
+    ("Do you think he repaid it?", False),              # asked of her
+    ("Did I sign the agreement?", False),               # of the user
+    ("Is there a schedule?", False),                    # whether there is something
+    ("How much was the loan?", False),                  # no yes or no
+    ("Who signed the agreement?", False),
+    ("Is it proven that he was given a schedule?", False),     # record by record instead
+])
+def test_only_a_yes_or_no_of_the_records_is_told_to_say_what_points_the_other_way(rule, said, told):
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply(said, []))
+    assert (rule.OTHER_SIDE in last_of(engine._llm.asked[0][0])) is told
+
+
+def test_what_points_the_other_way_is_not_asked_of_one_document_nor_when_that_is_switched_off(rule, monkeypatch):
+    one = [passage("The agreement finances 18,000 over 24 months.", file="Financing Agreement.pdf", score=0.71),
+           passage("The rate cannot be read in this copy.", file="Financing Agreement.pdf", score=0.66)]
+    engine = engine_with(rule, Model(), one)
+    list(engine.reply("Did he repay the loan?", []))
+    assert rule.OTHER_SIDE not in last_of(engine._llm.asked[0][0])
+    monkeypatch.setattr(rule, "OTHER_SIDE", None)
+    engine = engine_with(rule, Model(), records_of_a_loan())
+    list(engine.reply("Did he repay the loan?", []))
+    assert "points the other way" not in last_of(engine._llm.asked[0][0])
+
+
 def test_record_by_record_is_not_in_the_instructions(engine_module):
     """It is said beside the passages of what asks so: in the instructions it would be read with
     everything said to her, and a yes or no that was whole in two sentences got longer and less sound."""

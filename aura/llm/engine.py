@@ -1080,6 +1080,21 @@ RECORD_BY_RECORD = ("[I am asking what my records establish. First the answer in
                     "her interview, and give its figures, dates and periods whole. Last, what they leave open or do not "
                     "have. Four sentences, five at the most, and nothing twice.]")
 
+# What asks yes or no of something the records bear on (YES_OR_NO: "Did ...?", "Is ...?", "Was ...?", not of
+# herself, of the user or whether there is something), with passages of more than one document, is told with
+# them to say also what points the other way and what would settle it (OTHER_SIDE), unless it is told to take
+# them record by record. She answered such a question in two sentences, "No, the documents do not show
+# that", and left out what is claimed the other way and what is missing. On the case file of 29 December,
+# its 20 trick questions, the 9B, two blind readers and a third where they differed: 42 of their 65 points
+# before and 53 with this, complete and sound 7 and 12, eight of the eleven it is said with had more points
+# and none fewer, and none less sound; the first sentence came as soon, and the answers were 71 tokens in
+# the middle where they had been 53. None: not told.
+YES_OR_NO = re.compile(r"^\W*(?:(?:and|so|okay|ok|well|aura)\W+)*(?:did|does|do|is|are|was|were|has|have|had)\s+"
+                       r"(?!you\b|i\b|we\b|there\b)\w", re.IGNORECASE)
+OTHER_SIDE = ("[Answer yes, no, or that my records do not settle it, and what that rests on. When they do not settle it, say "
+              "also what in them points the other way or is claimed, and what is missing that would settle it. Three short "
+              "sentences at the most.]")
+
 
 def asks_what_they_establish(said: str, files) -> bool:
     """Whether `said` asks what the documents establish (WHAT_THEY_ESTABLISH), in words that are not
@@ -2742,6 +2757,11 @@ class LLMEngine:
                                          and asks_what_they_establish(prompt, self._search.files())) else ""
         if by_record:
             print("[llm_engine] She was told to take them record by record")
+        # ... or, asked yes or no of what several of them bear on, what points the other way and what would settle it
+        elif OTHER_SIDE is not None and not broad and not self.thinks_with and len({passage.file for passage in of_documents}) > 1 \
+                and YES_OR_NO.search(prompt):
+            by_record = OTHER_SIDE
+            print("[llm_engine] She was told to say what points the other way")
         its_month = that_month_without_its_year(prompt, of_documents)
         if its_month:
             print("[llm_engine] She was told that the passages name the month that was asked about, without its year")
