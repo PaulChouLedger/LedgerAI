@@ -77,6 +77,8 @@ def look(name):
                   "the controls are seen": bool(row.property("visible")) and row.property("opacity") > 0.99,
                   "colour": [colour.red(), colour.green(), colour.blue()],
                   "mode": face.property("mode"), "page": face.property("page"),
+                  "update row": [(r.property("detail"), r.property("busy"), r.property("visible"))
+                                 for r in face.findChildren(QObject, "update") if r.property("label") == "Update"],
                   "general says": next(row.findChild(QObject, "detail").property("text") for row in face.findChildren(QObject, "general")
                                        if row.findChild(QObject, "detail") is not None)}
 
@@ -93,6 +95,8 @@ def step(steps):
         wait = about[0]
     elif what == "tap":
         QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(*about) / 2).toPoint())
+    elif what == "back":                        # the page's back control, as its tap does
+        shown._turn(shown._face.back)
     else:
         bus.emit(what, **(about[0] if about else {}))
     QTimer.singleShot(wait, lambda: step(steps[1:]))
@@ -109,12 +113,13 @@ LOCKED = {"locked": True, "by": "voice", "passcode": True, "voice": True, "text"
 def seen(tmp_path_factory) -> dict:
     steps = [["boot.complete"], ["wait", 800], ["look", "at rest"],
              ["update.status", {"state": "ready", "commit": "abcdef1234567890"}], ["look", "a pack is ready"],
-             ["update.status", {"state": "downloading", "done": 1, "of": 48_000_000}], ["look", "fetched"],
+             ["update.status", {"state": "downloading", "done": 1, "of": 48_000_000}], ["wait", 600], ["look", "it began"],
+             ["back"], ["back"], ["wait", 600], ["look", "fetched"],
              ["update.status", {"state": "installing"}], ["look", "put in place"], ["wait", 300], ["look", "a moment later"],
              ["tap", *THE_SETTINGS_CONTROL], ["wait", 600], ["look", "the settings are open"],
              ["update.status", {"state": "restarting"}], ["look", "about to start again"],
              ["update.status", {"state": "failed"}], ["look", "it failed"],
-             ["update.status", {"state": "downloading", "done": 1, "of": 48_000_000}],
+             ["update.status", {"state": "downloading", "done": 1, "of": 48_000_000}], ["wait", 600], ["back"], ["back"],
              ["sleep.begin"], ["wait", 1600], ["look", "asleep"],
              ["sleep.wake"], ["wait", 800], ["look", "woken"],
              ["update.status", {"state": "refused", "put_back": True}], ["look", "put back"],
@@ -125,6 +130,15 @@ def seen(tmp_path_factory) -> dict:
                           capture_output=True, text=True, timeout=120, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_pack_that_begins_opens_general_whose_update_row_says_how_far_it_is(seen):
+    """The user, 31 December: "updated starting should be announced and screen switched to general where where
+    active update is visualized". Begun by a tap or by itself, after an hour unused."""
+    began = seen["it began"]
+    assert began["page"] == "general" and not began["the controls are seen"]
+    assert began["update row"] == [["Downloading 0%", True, True]], "its words, and its ring turning"
+
 
 
 def test_at_rest_the_control_has_neither(seen):

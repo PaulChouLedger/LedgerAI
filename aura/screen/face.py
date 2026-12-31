@@ -662,6 +662,7 @@ class Face:
         self._summary_id = ""       # which, as the app named it
         self.update = ""            # the commit of a pack that is ready, or none
         self.updating = ""          # where the update stands, as the app last said ("update.status")
+        self._woke_for_the_update = False   # she was asleep when it began, and the face came on for it
         self.update_says = ""       # and what the row says of it
         self.update_waits = False   # Update was tapped while she was busy talking (UPDATE_WAITS)
         self.lock = lock            # she is locked when she starts
@@ -982,6 +983,21 @@ class Face:
         else:
             self._close()       # and from the reset's page to the lock's, when it was opened there
         self.touched()
+
+    def _update_begins(self) -> None:
+        """An update has begun, by a tap or by itself: the screen goes to
+        General, whose Update row shows how it goes, and stays there while it
+        does (the user, 31 December). Asleep, the face comes on for it. From
+        the face or the settings' menu only: not over the lock, the first
+        setup, or a page he has open, whose row has it when he comes back."""
+        if (self.locked or self.setup or self.step or self.naming or self.securing
+                or self.page not in ("", "settings") or self.mode not in ("rest", "asleep", "listening", "thinking",
+                                                                         "speaking", "after")):
+            return
+        if self.mode == "asleep":
+            self._rest()
+            self._woke_for_the_update = True
+        self.open("general")
 
     def _stays_for_the_update(self) -> bool:
         """Whether the page that is open stays because a pack is on its way.
@@ -1941,6 +1957,8 @@ class Face:
             return
         if event == "llm.started":
             self._typed_turn = False
+        if event in ("sleep.wake", "listener.wake", "llm.started", "sleep.begin"):
+            self._woke_for_the_update = False   # she is awake, or asleep by her own word: hers, not the update's
         # Kept whatever the face shows meanwhile.
         if event in ("llm.started", "llm.finished"):
             self._working = event == "llm.started"
@@ -2100,8 +2118,15 @@ class Face:
             # no address to look at, is said as that.
             was_busy = self.updating in UPDATE_BUSY
             self.updating = said.get("state", "") or ""
+            if not was_busy and self.updating in UPDATE_BUSY:
+                self._update_begins()
             if was_busy and self.updating not in UPDATE_BUSY and self.page:
                 self.touched()      # it is over: what the row says of it can be read for as long as a page stays
+            if was_busy and self.updating not in UPDATE_BUSY and self._woke_for_the_update:
+                self._woke_for_the_update = False
+                if self.mode == "rest" and not self.heard:
+                    self._close()
+                    self.mode = "asleep"    # it came to nothing and the app did not start again: she sleeps on
             if self.updating == "downloading":
                 done, of = int(said.get("done", 0) or 0), int(said.get("of", 0) or 0)
                 self.update_says = f"Downloading {min(100, done * 100 // of)}%" if of > 0 else "Downloading"

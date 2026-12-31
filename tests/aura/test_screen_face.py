@@ -2521,7 +2521,7 @@ def test_a_kept_tap_on_update_asks_for_nothing_when_the_pack_went_or_one_is_alre
     told.face.apply_update()
     told.on("update.status", state="installing")
     told.listener("waiting")
-    assert told.wait(0.2).face.asks() == []
+    assert "update.apply" not in [ask for ask, _ in told.wait(0.2).face.asks()]
 
 
 def says_of_the_update(told):
@@ -2546,6 +2546,7 @@ def test_the_update_row_says_how_far_a_pack_is(told):
     told.face.apply_update()
     assert told.face.asks() == [("update.apply", {})]
     assert says_of_the_update(told.on("update.status", state="downloading", done=0, of=48_000_000)) == "Downloading 0%"
+    told.face.asks()    # General opened for it, and asked where things stand
     assert says_of_the_update(told.on("update.status", state="downloading", done=20_400_000, of=48_000_000)) == "Downloading 42%"
     assert says_of_the_update(told.on("update.status", state="downloading", done=5, of=0)) == "Downloading"
     told.face.apply_update()
@@ -2580,6 +2581,7 @@ def test_while_the_new_packs_environment_is_made_the_row_says_so_and_takes_no_ta
     assert told.face.asks() == [("update.apply", {})]
     told.on("update.status", state="installing").on("update.status", state="preparing", minutes=12)
     assert (says_of_the_update(told), told.face.shows()["fetching"]) == ("Getting ready", True)
+    told.face.asks()    # General opened for it, and asked where things stand
     told.face.apply_update()
     assert told.face.asks() == [], "a tap while it is made asks for nothing"
 
@@ -2677,7 +2679,7 @@ def fetching(told, done=0):
     return told.on("update.status", state="downloading", done=done, of=114_000_000)
 
 
-@pytest.mark.parametrize("page", ["general", "settings", "wifi"])
+@pytest.mark.parametrize("page", ["general", "wifi"])
 def test_a_page_stays_open_while_an_update_is_fetched_and_put_in_place(told, page):
     """The user, 14 December, of the first pack the Orin NX fetched itself (114 MB in 55 s): "update screen
     closed and when back to home screen with download around 60%. I want settings screen to persist while
@@ -2729,10 +2731,10 @@ def test_the_loudspeakers_bar_is_left_as_ever_while_an_update_is_fetched(told):
 @pytest.mark.parametrize("state", ["downloading", "installing", "restarting"])
 def test_the_face_says_that_a_pack_is_on_its_way_from_its_first_byte_to_the_new_start(told, state):
     """The user, 14 December: "Yes, a small mark on the settings control". With no page open nothing said that
-    the puck was about to start again by itself."""
+    the puck was about to start again by itself. Since 31 December General opens for it too, whose row has it."""
     assert told.face.shows()["fetching"] is False
     assert told.on("update.status", state=state, done=1, of=48_000_000).face.shows()["fetching"] is True
-    assert told.face.shows()["page"] == "", "it opens nothing"
+    assert told.face.shows()["page"] == "general"
 
 
 @pytest.mark.parametrize("ended", [{"state": "failed"}, {"state": "refused", "why": "it is not signed by us"},
@@ -2751,8 +2753,56 @@ def test_a_pack_that_is_only_looked_for_or_only_ready_is_not_on_its_way(told, st
 
 
 def test_an_update_that_ends_with_no_page_open_opens_none(told):
-    fetching(told).on("update.status", state="failed", why="the network went")
+    """One that began behind the lock, which opened nothing then; and its end opens nothing either."""
+    locks(told)
+    opens_her(fetching(told).on("update.status", state="failed", why="the network went"))
     assert told.wait(1).face.shows()["page"] == ""
+
+
+# --- An update that begins opens General (the user, 31 December) --------------------------
+
+def test_an_update_that_begins_by_itself_opens_general_whose_row_says_how_far_it_is(told):
+    """The user, 31 December: "updated starting should be announced and screen switched to general where where
+    active update is visualized". The pucks' update begins by itself after an hour unused."""
+    assert told.face.shows()["page"] == ""
+    fetching(told, 20_520_000)
+    assert told.face.shows()["page"] == "general"
+    assert (says_of_the_update(told), told.face.shows()["fetching"]) == ("Downloading 18%", True)
+    assert told.wait(PAGE_STAYS_S * 4).face.shows()["page"] == "general", "and it stays while the pack is on its way"
+
+
+def test_a_tap_on_update_from_the_settings_menu_opens_general(told):
+    told.on("update.ready", commit="abcdef1234567890").opens("settings").face.apply_update()
+    assert fetching(told).face.shows()["page"] == "general"
+
+
+def test_asleep_the_face_comes_on_for_an_update_and_goes_dark_again_if_it_came_to_nothing(told):
+    asleep(told).on("tts.finished")
+    assert told.shows[0] == "asleep"
+    assert fetching(told).face.shows()["page"] == "general"
+    assert told.shows[0] == "rest", "the face is on, at rest under the page"
+    told.on("update.status", state="failed", why="the network went")
+    assert told.shows[0] == "asleep" and told.face.shows()["page"] == "", "the app sleeps on: so does the face"
+
+
+def test_asleep_and_woken_while_an_update_runs_she_stays_awake_when_it_ends(told):
+    asleep(told).on("tts.finished")
+    fetching(told).on("sleep.wake")
+    told.on("update.status", state="failed", why="the network went")
+    assert told.shows[0] != "asleep"
+
+
+@pytest.mark.parametrize("page", ["wifi", "sound"])
+def test_a_page_he_has_open_is_left_when_an_update_begins(told, page):
+    told.opens(page)
+    assert fetching(told).face.shows()["page"] == page
+
+
+def test_an_update_that_begins_behind_the_lock_opens_nothing(told):
+    """General over the lock's page would be a way round it."""
+    locks(told)
+    page = told.face.shows()["page"]
+    assert fetching(told).face.shows()["page"] == page
 
 
 def test_a_pack_the_app_only_says_is_ready_is_said_so_on_the_row(told):
