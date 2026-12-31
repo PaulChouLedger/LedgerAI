@@ -3870,6 +3870,51 @@ def test_the_opening_is_not_given_with_the_documents_map_nor_when_that_is_switch
     assert "Opening" not in str(asked_of_a_long_file(rule, "What is the purpose of the joint letter?"))
 
 
+def given_at_most(rule, monkeypatch, at_most):
+    """What she is given for a question whose search finds six passages and four more by its words, and which names
+    something three passages of other documents have, when she is given no more than `at_most`."""
+    monkeypatch.setattr(rule, "PASSAGES_AT_MOST", at_most)
+    engine = engine_with(rule, Model(), [passage(f"Clause {n}.", file=f"Contract {n}.pdf", score=0.8 - n / 100)
+                                         for n in range(6)])
+    engine._search.has_the_words = [passage(f"Word {n}.", file=f"Letter {n}.pdf", score=0.76 - n / 100) for n in range(4)]
+    from ingest.named import Named
+    engine._search.names = [Named("Brackenfield Cycles", "Brackenfield Cycles", False, (), (1,), ("Lease 0.pdf",))]
+    engine._search.of_names = [passage(f"Named {n}.", file=f"Lease {n}.pdf", score=0.3) for n in range(3)]
+    return [one.text for one in engine.find("What does Brackenfield Cycles owe under the contracts?", [])]
+
+
+def test_she_is_given_no_more_than_passages_at_most_and_what_is_left_out_is_the_least_near_of_the_search(
+        engine_module, monkeypatch, capsys):
+    """The case's hard questions, 30 December: given 16 passages in the middle, her first sentence came after
+    10.3 s on the Mac; given 12, after 8.2 s. What was sought for a name, a side, the conversation's document or the
+    user stays, however near: the plain first twelve lost the household's "What is the address?" its hotel."""
+    every = given_at_most(engine_module, monkeypatch, 0)
+    assert len(every) == 13 and every[-3:] == ["Named 0.", "Named 1.", "Named 2."]
+    capsys.readouterr()
+    given = given_at_most(engine_module, monkeypatch, 9)
+    nearest_first = sorted(every[:10], key=lambda text: -{**{f"Clause {n}.": 0.8 - n / 100 for n in range(6)},
+                                                           **{f"Word {n}.": 0.76 - n / 100 for n in range(4)}}[text])
+    assert given == [text for text in every if text not in nearest_first[6:]]
+    assert "13 passage(s) found, 4 of the search alone left out, the least near" in capsys.readouterr().out
+
+
+def test_what_was_sought_stays_whatever_passages_at_most_is_and_the_search_keeps_passages_always(
+        engine_module, monkeypatch):
+    given = given_at_most(engine_module, monkeypatch, 1)
+    assert given == ["Clause 0.", "Clause 1.", "Named 0.", "Named 1.", "Named 2."]
+    assert engine_module.PASSAGES_ALWAYS == 2
+
+
+def test_passages_at_most_leaves_the_conversations_nearest_however_near_the_question_alone_is(rule, monkeypatch):
+    """The household, 31 December: "Is breakfast included?" after the Lisbon hotel had the hotel's passage last of
+    its own and first of the conversation's, lost it to the limit and was answered no."""
+    own = [passage(f"Passage {number}.", file=f"{number}.txt", score=0.67 - number / 100) for number in range(1, 7)]
+    together = [passage("Passage 6.", file="6.txt", score=0.70), passage("Passage 7.", file="7.txt", score=0.69)]
+    monkeypatch.setattr(rule, "PASSAGES_AT_MOST", 5)
+    engine = engine_with(rule, Model(), {"When is the dentist?": own, DENTIST: together})
+    assert files(engine.find("When is the dentist?", EARLIER)) == ["1.txt", "2.txt", "3.txt", "6.txt", "7.txt"]
+
+
 def a_whole_conversation():
     days = ["14 June 2025", "3 July 2025", "1 March 2026", "2 March 2026", "9 October 2026", "10 October 2026"]
     return [passage(f"{day}, 09:00, Tobias Renner: Message of {day}.", file="messages.html", heading=day[-4:], score=0.0)

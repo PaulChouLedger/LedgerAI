@@ -116,6 +116,14 @@ TOP_P = 0.9
 # passage is more for the model to read before it answers.
 PASSAGES = 6
 PASSAGES_ALWAYS = 2
+# She is given no more than PASSAGES_AT_MOST, unless she reads a whole document: the case's hard questions were
+# given 16 in the middle, and every one more is read before her first word. What is left out is of the search
+# alone (its passages, the rest of them and those by its words), the least near first, and never what was sought
+# for the conversation's document, a name, a side or the user himself: on 31 December the plain first twelve lost
+# "What is the address?" the hotel the conversation was about, and the conversation's own nearest passages stay
+# too, however near the question alone is to them ("Is breakfast included?" lost the hotel's, and was answered
+# no). 0: no such limit.
+PASSAGES_AT_MOST = 12
 PASSAGE_SCORE_SPAN = 0.1
 PASSAGE_MIN_SCORE = 0.5
 # A question that follows others ("What is his number?") is also searched for
@@ -1837,6 +1845,7 @@ class LLMEngine:
         if of_the_named:
             found, marks, after, nearest_only = of_the_named, [""] * len(of_the_named), [], ""
             print(f"[llm_engine] It is asked of the document it names: {len(of_the_named)} passage(s) of it")
+        searched: set = set()      # (what PASSAGES_AT_MOST may leave out)
         if whole:
             found, marks, after = whole, [" as the whole of it"] * len(whole), []
         elif in_short:
@@ -1856,6 +1865,8 @@ class LLMEngine:
             # ... and what goes on about the document the conversation is about, or names one by its file's name, the
             # best by its own words there
             in_files = subject.files if subject is not None and goes_on else (named_file,) if named_file and not of_the_named else ()
+            if not (self.of_the_subject or of_the_named):
+                searched = {(passage.file, passage.text) for passage in found if passage.file not in in_files}
             if SUBJECT_BY_ITS_WORDS and in_files:
                 have |= {(passage.file, passage.text) for passage in by_words}
                 of_it = SUBJECT_BY_ITS_WORDS
@@ -1908,6 +1919,7 @@ class LLMEngine:
         found += his_own
         marks += [""] * len(his_own)
         have = {(passage.file, passage.text) for passage in found}
+        searched -= {(passage.file, passage.text) for passage in after[:PASSAGES_FOR_FOLLOW_UP]}
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
         marks += [""] * len(after)
@@ -1986,6 +1998,15 @@ class LLMEngine:
                   if found[0].heading == about.LIST_HEADING
                   else f"[llm_engine] That is its map in short, in place of its passages ({len(found[0].text)} characters)")
         self.not_sure = self._not_sure(said, found, own, leads, bool(whole or in_short), bool(earlier))
+        searched -= {(passage.file, passage.text) for passage in ends + opens}
+        if PASSAGES_AT_MOST and searched and len(found) > PASSAGES_AT_MOST:
+            of_the_search = sorted((at for at, passage in enumerate(found) if (passage.file, passage.text) in searched),
+                                   key=lambda at: found[at].score)
+            out = set(of_the_search[:max(0, min(len(found) - PASSAGES_AT_MOST, len(of_the_search) - PASSAGES_ALWAYS))])
+            if out:
+                print(f"[llm_engine] {len(found)} passage(s) found, {len(out)} of the search alone left out, "
+                      f"the least near")
+                found = [passage for at, passage in enumerate(found) if at not in out]
         return found
 
     def _of_his_own(self, said: str, asked: str, found: list) -> list:
