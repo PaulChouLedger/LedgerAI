@@ -82,6 +82,7 @@ look for an update, which a Wi-Fi that was down does to a good pack too.
 
     listens: "update.look"             settings opened: is there a newer pack
              "sleep.wake"              she woke: the same look, so the home screen's badge is right
+             what is use (USE_EVENTS)  a ready pack starts by itself after UNUSED_S of none
              "update.apply"            the user tapped Update
     emits:   "update.status"  state    where the update stands, for the screen:
                  "off"           this puck has no address to look at
@@ -107,6 +108,9 @@ look for an update, which a Wi-Fi that was down does to a good pack too.
              "update.ready"  commit    the commit of a pack that is ready, or "" (as before)
              "update.failed"           a tap did not end with the pack in place (as before)
              "update.installed" commit a pack is proven, and stays (the group is told)
+             "update.starting" commit, by   a pack is being put in place; by "itself", after an
+                                 hour unused (said aloud too, STARTING_SAYS). For the screen,
+                                 which opens General, where the Update row shows how far it is
 
 The puck does not run git, and the token is not in the pack.
 """
@@ -156,6 +160,23 @@ PROVE_AT_S = (60, 120, 240, 480, 780)
 # While the app runs, the update file is asked for again this often, so the home screen's badge shows a pack
 # published since the start without Settings being opened (the user, 29 December: it did not, after a wake).
 LOOK_EVERY_S = 3600
+# A pack that is ready is put in place by itself once the puck has not been used for this long (the user,
+# 31 December: "automatically triggers after 1 hour of not being used"). Asleep is not use; waking her is.
+UNUSED_S = 3600
+# How often it is asked whether that hour is over.
+UNUSED_LOOKED_AT_S = 60
+# What is use: a finger on the glass, the wake phrase, her waking, a recording, a question and its answer.
+# What she says by herself (that the documents are read, her going to sleep) is not.
+USE_EVENTS = ("screen.touched", "listener.wake", "listener.follow_up", "sleep.wake", "listener.state",
+              "llm.started", "llm.finished")
+# She is listening, working out an answer or speaking from the first of each pair until the second: a pack
+# does not start by itself then, as a tap waits. One that has said nothing for this long is not believed: an
+# end that was not heard must not keep a puck from its update for ever.
+TALKING = {"listener.state": "listening", "llm.started": "llm.finished", "tts.started": "tts.finished"}
+TALKING_AT_MOST_S = 600
+# What she says when a pack starts by itself, and how long the app waits for her to have said it before it ends.
+STARTING_SAYS = "An update is starting. I'll be back in a few minutes."
+SAID_WITHIN_S = 20
 # What a pack does not carry, and what has to move with the tree that runs.
 KEPT = (".env", "data", "models")
 # What runs from the tree beside the app, in a unit of its own that a pack does not end.
@@ -566,9 +587,19 @@ class Updater:
                  prepare: Callable[[Path, Path], str] | None = None,
                  tidy: Callable[[Path], object] | None = None,
                  apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE, staged: Path = STAGED,
-                 promote_timer: Path = PROMOTE_TIMER, every: float = LOOK_EVERY_S) -> None:
+                 promote_timer: Path = PROMOTE_TIMER, every: float = LOOK_EVERY_S,
+                 speaker=None, unused_s: float = UNUSED_S, unused_looked_at_s: float = UNUSED_LOOKED_AT_S,
+                 now: Callable[[], float] = time.monotonic) -> None:
         self._root = root
         self._every = every
+        self._speaker = speaker             # her voice, for STARTING_SAYS; none in a test that does not ask for it
+        self._unused_s = unused_s
+        self._unused_looked_at_s = unused_looked_at_s
+        self._now = now
+        self._used_at = now()
+        self._talking: dict[str, float] = {}    # what she is in the middle of, and since when
+        self._ready = ""                    # the pack that may start by itself: ready, and not a bridge
+        self._said_waits = ""
         self._closed = threading.Event()
         self._looking = threading.Lock()
         self._staged = staged
@@ -592,9 +623,15 @@ class Updater:
         bus.on("update.look", self._on_look)
         bus.on("sleep.wake", self._on_look)
         bus.on("update.apply", self._on_apply)
+        self._on_use = {event: (lambda event=event, **said: self._used(event, said))
+                        for event in (*USE_EVENTS, "tts.started", "tts.finished")}
+        for event, heard in self._on_use.items():
+            bus.on(event, heard)
 
     def close(self) -> None:
         self._closed.set()
+        for event, heard in self._on_use.items():
+            bus.off(event, heard)
         bus.off("update.look", self._on_look)
         bus.off("sleep.wake", self._on_look)
         bus.off("update.apply", self._on_apply)
@@ -608,6 +645,7 @@ class Updater:
         threading.Thread(target=self._beside, args=(self._root,), daemon=True, name="update-beside").start()
         self._on_look()
         threading.Thread(target=self._look_every, daemon=True, name="update-every").start()
+        threading.Thread(target=self._start_when_unused, daemon=True, name="update-unused").start()
         if (self._root / PENDING).exists():
             threading.Thread(target=self._look_until_proven, daemon=True, name="update-prove").start()
 
@@ -648,6 +686,69 @@ class Updater:
     def _look_every(self) -> None:
         while not self._closed.wait(self._every):
             self._look()
+
+    def _used(self, event: str, said: dict) -> None:
+        """What she is in the middle of, from its beginning to its end (TALKING); and, when it is use
+        (USE_EVENTS), the hour begins again."""
+        now = self._now()
+        if event == "listener.state":
+            state = said.get("state")
+            if state == "waiting":
+                self._talking.pop(event, None)
+                return              # the listener is at rest again, which is not use
+            if state == "listening":
+                self._talking[event] = now
+        elif event in TALKING:
+            self._talking[event] = now
+        else:
+            for begins, ends in TALKING.items():
+                if ends == event:
+                    self._talking.pop(begins, None)
+        if event in USE_EVENTS:
+            self._used_at = now
+
+    def _is_talking(self) -> bool:
+        now = self._now()
+        return any(now - since < TALKING_AT_MOST_S for since in list(self._talking.values()))
+
+    def _start_when_unused(self) -> None:
+        while not self._closed.wait(self._unused_looked_at_s):
+            self._start_if_unused()
+
+    def _start_if_unused(self) -> bool:
+        """A ready pack is put in place once the puck has not been used for UNUSED_S, and not while she is
+        listening, working out an answer or speaking. Said aloud and on the bus first."""
+        commit = self._ready
+        if not commit or self._busy.locked():
+            return False
+        unused = self._now() - self._used_at
+        if unused < self._unused_s:
+            return False
+        if self._is_talking():
+            if self._said_waits != commit:
+                self._said_waits = commit
+                print(f"[update] The pack {commit[:8]} waits until she is done to start by itself")
+            return False
+        print(f"[update] Not used for {unused / 60:.0f} min: the pack {commit[:8]} is put in place by itself")
+        bus.emit("update.starting", commit=commit, by="itself")
+        if self._speaker is not None:
+            try:
+                self._speaker.enqueue(STARTING_SAYS)
+            except Exception as error:      # her voice is not the update's: it goes on without the words
+                print(f"[update] That the update is starting could not be said ({type(error).__name__}: {error})")
+        self._apply()
+        return True
+
+    def _said(self) -> None:
+        """What she was saying is said before the app ends for the restart, for SAID_WITHIN_S at the most."""
+        if self._speaker is None:
+            return
+        until = time.monotonic() + SAID_WITHIN_S
+        try:
+            while self._speaker.is_playing() and time.monotonic() < until:
+                time.sleep(0.1)
+        except Exception:
+            return
 
     def _on_look(self, **_kw) -> None:
         threading.Thread(target=self._look, daemon=True, name="update").start()
@@ -800,19 +901,22 @@ class Updater:
         if isinstance(chosen, str):
             self._nothing("service", why=SERVICE_WHY, commit=offer.commit)
             return
-        offer = chosen[0]
+        bridged, offer = chosen[0] is not offer, chosen[0]
         back = self._not_again(offer)
         if back is not None:
             print(f"[update] The pack that is published ({offer.commit[:8]}) was put back here ({back.why}); it is not taken again")
             self._nothing("refused", why=PUT_BACK_WHY, put_back=True, commit=offer.commit, when=back.when)
             return
         print(f"[update] A pack is ready ({offer.commit[:8]})")
+        if not bridged and offer.commit != self._ready:
+            print(f"[update] It is put in place by itself once she has not been used for {self._unused_s / 60:.0f} min")
+        self._ready = "" if bridged else offer.commit      # a bridge's apply is put in place at the next start
         _say("ready", commit=offer.commit, size=offer.size)
         bus.emit("update.ready", commit=offer.commit)
 
-    @staticmethod
-    def _nothing(state: str, **more) -> None:
+    def _nothing(self, state: str, **more) -> None:
         """Nothing is offered, and why."""
+        self._ready = ""
         _say(state, **more)
         bus.emit("update.ready", commit="")
 
@@ -833,6 +937,7 @@ class Updater:
             return
         print("[update] The pack is in place — restarting")
         _say("restarting")
+        self._said()
         self._restart()
 
     def _put_in_place(self) -> str:

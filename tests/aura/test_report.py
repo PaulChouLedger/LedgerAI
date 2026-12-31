@@ -449,7 +449,7 @@ def test_a_machine_with_no_id_to_make_a_name_from_says_its_hostname(monkeypatch)
 
 def test_the_reporter_hears_of_a_proven_pack_on_the_bus_and_is_listening_before_the_updater_starts():
     wired = (REPO / "aura" / "aura.py").read_text()
-    assert wired.index("Reporter().start()") < wired.index("Updater().start()")
+    assert wired.index("Reporter().start()") < wired.index("Updater(speaker=speaker).start()")
     assert "installed=" not in wired
     assert 'bus.emit("update.installed", commit=commit)' in (REPO / "aura" / "device" / "update.py").read_text()
     assert 'bus.on("update.installed", self._on_installed)' in (REPO / "aura" / "device" / "report.py").read_text()

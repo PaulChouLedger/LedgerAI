@@ -696,7 +696,7 @@ def test_a_start_is_finished_when_everything_is_loaded_and_before_anybody_is_wai
     if "lock.start(" in finished:
         assert finished.index("mark_booted(") < finished.index("lock.start(")
     # Whoever tells the group is listening before the updater can say that the pack is proven.
-    assert finished.index("mark_booted(") < finished.index("Reporter().start()") < finished.index("Updater().start()")
+    assert finished.index("mark_booted(") < finished.index("Reporter().start()") < finished.index("Updater(speaker=speaker).start()")
 
 
 # --- the proof, and a pack that was put back -------------------------------------
@@ -908,6 +908,127 @@ def test_she_looks_for_a_pack_when_she_wakes(puck):
     bus.emit("sleep.wake")
     assert waited_for(puck, "update.ready", 1)
     assert ("update.ready", NEW) in puck.heard and "ready" in puck.states()
+
+
+class Voice:
+    """Her voice, as far as the update asks it: what she was given to say."""
+
+    def __init__(self):
+        self.said, self.playing = [], 0
+
+    def enqueue(self, text):
+        self.said.append(text)
+
+    def is_playing(self):
+        self.playing = max(0, self.playing - 1)
+        return self.playing > 0
+
+
+@pytest.fixture
+def unused(puck):
+    """An updater whose clock the test moves, with her voice, and what the screen is told of a start."""
+    clock, voice, starting = [1000.0], Voice(), []
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, download=puck.published.download,
+                      restart=lambda: puck.heard.append(("restart", "")), key=puck.updater._key,
+                      prepare=lambda tree, models: "", apply_file=puck.apply_file, restart_note=puck.restart_note,
+                      staged=puck.staged, speaker=voice, now=lambda: clock[0])
+    bus.on("update.starting", lambda **said: starting.append(said))
+    yield type("Unused", (), {"updater": updater, "clock": clock, "voice": voice, "starting": starting})()
+    updater.close()
+
+
+def later(unused, seconds):
+    unused.clock[0] += seconds
+
+
+def test_a_ready_pack_starts_by_itself_after_an_hour_unused_and_says_so(puck, unused, capsys):
+    """The user, 31 December, 16:11: "automatically triggers after 1 hour of not being used. updated starting
+    should be announced and screen switched to general where where active update is visualized"."""
+    assert update.UNUSED_S == 3600
+    unused.updater._look()
+    assert "[update] It is put in place by itself once she has not been used for 60 min" in capsys.readouterr().out
+    later(unused, 3599)
+    assert not unused.updater._start_if_unused() and runs(puck.root) == "old"
+    later(unused, 1)
+    assert unused.updater._start_if_unused()
+    assert unused.starting == [{"commit": NEW, "by": "itself"}], "the screen opens General"
+    assert unused.voice.said == [update.STARTING_SAYS] and "update is starting" in update.STARTING_SAYS
+    assert runs(puck.root) == "new" and puck.heard[-2:] == [("restarting", {}), ("restart", "")]
+    assert "[update] Not used for 60 min: the pack " + NEW[:8] + " is put in place by itself" in capsys.readouterr().out
+
+
+def test_used_inside_the_hour_the_hour_begins_again(puck, unused):
+    unused.updater._look()
+    for event, said in (("screen.touched", {}), ("listener.wake", {}), ("sleep.wake", {}),
+                        ("listener.state", {"state": "listening"}), ("llm.started", {"text": "hi"})):
+        later(unused, 3000)
+        bus.emit(event, **said)
+        later(unused, 1000)
+        assert not unused.updater._start_if_unused(), event
+        bus.emit("llm.finished")
+        bus.emit("listener.state", state="waiting")
+    later(unused, 3600)
+    assert unused.updater._start_if_unused() and runs(puck.root) == "new"
+
+
+def test_asleep_and_what_she_says_by_herself_are_not_use(puck, unused):
+    unused.updater._look()
+    later(unused, 1800)
+    for event in ("sleep.begin", "tts.started", "tts.finished", "reading.begin"):
+        bus.emit(event)
+    bus.emit("listener.state", state="waiting")
+    later(unused, 1800)
+    assert unused.updater._start_if_unused()
+
+
+def test_while_she_speaks_it_waits_until_she_is_done(puck, unused, capsys):
+    unused.updater._look()
+    later(unused, 3600)
+    bus.emit("tts.started")
+    assert not unused.updater._start_if_unused() and runs(puck.root) == "old"
+    assert f"[update] The pack {NEW[:8]} waits until she is done to start by itself" in capsys.readouterr().out
+    bus.emit("tts.finished")
+    assert unused.updater._start_if_unused()
+
+
+def test_an_end_that_was_not_heard_does_not_keep_the_update_away_for_ever(puck, unused):
+    unused.updater._look()
+    later(unused, 3600)
+    bus.emit("tts.started")
+    later(unused, update.TALKING_AT_MOST_S)
+    assert unused.updater._start_if_unused()
+
+
+def test_nothing_starts_by_itself_with_no_pack_ready_or_one_being_put_in_place(puck, unused):
+    later(unused, 7200)
+    assert not unused.updater._start_if_unused(), "not looked yet"
+    unused.updater._look()
+    assert unused.updater._busy.acquire(blocking=False)
+    try:
+        assert not unused.updater._start_if_unused(), "a tap is being done"
+    finally:
+        unused.updater._busy.release()
+    (puck.root / ".deploy_stamp").write_text(f"commit: {NEW}\nmade: 2000\n")
+    unused.updater._look()
+    assert not unused.updater._start_if_unused() and unused.starting == [], "what runs is the newest"
+
+
+def test_a_pack_that_needs_a_service_visit_or_a_restart_does_not_start_by_itself(puck, unused):
+    unused.updater._look()
+    unused.updater._nothing("service", why=update.SERVICE_WHY, commit=NEW)
+    later(unused, 7200)
+    assert not unused.updater._start_if_unused()
+    unused.updater._look()
+    unused.updater._nothing("restart")
+    assert not unused.updater._start_if_unused() and unused.starting == []
+
+
+def test_she_says_it_before_the_app_ends(puck, unused):
+    unused.voice.playing = 4
+    unused.updater._look()
+    later(unused, 3600)
+    assert unused.updater._start_if_unused()
+    assert unused.voice.playing == 0, "the restart waited for her words"
 
 
 def test_only_a_start_from_a_pack_goes_on_asking(puck):

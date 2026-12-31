@@ -149,7 +149,7 @@ def main() -> int:
         else:
             mark_booted(config.WORKSPACE_ROOT)      # this start finished; a new pack stays once it has also looked for the next
         Reporter().start()     # reports, sent on the bot the puck already has; and what became of a pack
-        Updater().start()      # a pack, if a newer one is published; and the proof that this one can still look
+        Updater(speaker=speaker).start()   # a pack, if a newer one is published; and the proof that this one can still look
         from llm.digest_writer import digester
         digester.start()       # the summary report, in his hours or when he asks for one (llm/digest_writer.py)
 
