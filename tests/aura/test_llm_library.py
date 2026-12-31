@@ -597,6 +597,69 @@ def test_a_folder_is_given_to_the_embedding_model_again_only_when_what_it_says_h
     assert not any("Car/Transmission is a folder" in text for text in again), "nothing of it has changed"
 
 
+def about_embedded(embedder) -> list:
+    """What of the passages written about the documents `embedder` was given (not a question)."""
+    return [text for texts in embedder.texts for text in texts if text != "Hello."]
+
+
+def test_a_later_start_with_the_documents_as_they_were_embeds_nothing_written_about_them_again(data, ingest, capsys):
+    """The lead, 31 December: the Orin NX with 108 documents had its search ready 34 s after each
+    start, 6 s with none; what is written about the documents was given to the model again at each."""
+    in_folders(data, CAR)
+    ingest.sync()
+    first = Words()
+    Search(data, first).ready()
+    assert about_embedded(first) and (data / library.ABOUT_VECTORS).is_file()
+    capsys.readouterr()
+    later = Words()
+    search = Search(data, later)
+    search.ready()
+    assert about_embedded(later) == [], "every one was kept from the start before"
+    assert "were kept from before and 0 embedded" in capsys.readouterr().out
+    # ... and it is found by what it means as it was at the start before
+    assert search.their_list("Which documents do I have?") is not None
+
+
+def test_only_what_has_changed_is_embedded_at_a_later_start(data, ingest):
+    in_folders(data, CAR)
+    ingest.sync()
+    Search(data, Words()).ready()
+    in_folders(data, {"Car/Brakes/fluid.txt": "Brake fluid\n\nDOT 4, changed every two years.\n"})
+    ingest.sync()
+    later = Words()
+    Search(data, later).ready()
+    again = about_embedded(later)
+    assert any("Car/Brakes is a folder of my documents, with 2 documents" in text for text in again)
+    assert not any("Car/Transmission is a folder" in text for text in again), "kept from before"
+    # what is no longer written about them is no longer kept
+    now = Search(data, Words())
+    now.ready()
+    kept = library.kept_vectors(data)
+    assert set(kept) == {library.digest_of(text) for text in now._vector_of}
+    assert all(vector.dtype.name == "float32" for vector in kept.values())
+
+
+def test_kept_vectors_that_cannot_be_read_are_made_again(data, ingest, capsys):
+    in_folders(data, CAR)
+    ingest.sync()
+    (data / library.ABOUT_VECTORS).parent.mkdir(parents=True, exist_ok=True)
+    (data / library.ABOUT_VECTORS).write_bytes(b"half a file")
+    embedder = Words()
+    Search(data, embedder).ready()
+    assert about_embedded(embedder) and "could not be read, and are made again" in capsys.readouterr().out
+    assert library.kept_vectors(data), "and kept whole"
+
+
+def test_vectors_of_another_model_are_not_taken(data, ingest, monkeypatch):
+    in_folders(data, CAR)
+    ingest.sync()
+    Search(data, Words()).ready()
+    monkeypatch.setattr(library, "EMBEDDING_MODEL", "another/model")
+    embedder = Words()
+    Search(data, embedder).ready()
+    assert about_embedded(embedder)
+
+
 # --- What is counted of a document as a whole -------------------------------------------------
 
 def a_conversation(messages: int = 4) -> str:

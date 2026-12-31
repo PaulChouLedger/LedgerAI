@@ -18,13 +18,17 @@ the documents are: one that lists them, one about each long document and
 one of each folder (llm/about.py), written here each time the documents
 have changed, with the map of each document that has one (llm/maps.py).
 Those are found by what they mean and not by their words, and only what
-of them is new is given to the embedding model.
+of them is new is given to the embedding model: their vectors are kept on
+disk (ABOUT_VECTORS), so a start of the app with the documents as they were
+embeds none of them again.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import math
+import os
 import re
 from pathlib import Path
 from typing import Callable, Optional
@@ -87,6 +91,16 @@ HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 COMMON_SHARE = 0.5
 COMMON_LEAST = 5
 
+# The vectors of the passages written about the documents (llm/about.py), kept in the data folder beside
+# what the ingest makes (a reset erases it with that), by a digest of the model's name and of the text: what
+# the documents are is written again at every start of the app, and each of its passages had been given to
+# the embedding model again. On the Orin NX of 31 December, with 108 documents, 31 of them with a map, the
+# search was ready 33.6 to 34.5 s after its start at each of three starts with the documents as they were,
+# and 5.7 s with none; on the Mac, of that index, embedding the 43 again took 1.56 s of the 1.83 s it took
+# to read them, and the reading of the store, the maps and the common sentences 0.2 s.
+ABOUT_VECTORS = Path("embeddings") / "about_vectors.npz"
+EMBEDDING_MODEL = api.config.EMBEDDING_MODEL
+
 
 def _as_said(name: str) -> str:
     """A folder's name, or a question, as it is said: "Harrow_&_Finch" is "harrow and finch"."""
@@ -144,6 +158,7 @@ class Search:
         self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
         self._maps: dict = {}                       # file -> its map, where it has one that is written
         self._common: frozenset = frozenset()       # the sentences that stand in many of the documents (is_common)
+        self._kept: Optional[dict] = None           # digest -> vector, as ABOUT_VECTORS has them (None: not read yet)
 
     def _current(self) -> int:
         """Read the documents as they are now, if they have changed. How many passages there are
@@ -164,10 +179,24 @@ class Search:
             self._more = about.passages(passages, files, self._maps) or []
             texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
                      else api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]
+            if self._kept is None:
+                self._kept = kept_vectors(self._data_dir)
+            digests = {text: digest_of(text) for text in texts}
+            taken = 0
+            for text in dict.fromkeys(texts):
+                if text not in self._vector_of and digests[text] in self._kept:
+                    self._vector_of[text] = self._kept[digests[text]]
+                    taken += 1
             new = [text for text in dict.fromkeys(texts) if text not in self._vector_of]
             if new:
                 self._vector_of.update(zip(new, self._documents.embed(new)))
             self._vector_of = {text: self._vector_of[text] for text in texts}
+            if set(self._kept) != set(digests.values()):
+                self._kept = {digests[text]: vector for text, vector in self._vector_of.items()}
+                keep_vectors(self._data_dir, self._kept)
+            if taken:
+                print(f"[search] Of the {len(set(texts))} passages about the documents, {taken} were kept from before "
+                      f"and {len(new)} embedded")
             self._more_vectors = np.vstack([self._vector_of[text] for text in texts]) if texts else np.zeros((0, 0), np.float32)
             self._facts = {name: its["facts"] for name, its in files.items() if its.get("facts")}
             self._read_as = now
@@ -509,6 +538,41 @@ class Search:
         """The sentences of the passages in `found` that `answer`, given to `question`, most
         likely rests on, likeliest first (ingest/where.py)."""
         return where.said_in(answer, found, self._documents.embed, question)
+
+
+def digest_of(text: str) -> str:
+    """What a passage about the documents is kept by in ABOUT_VECTORS: its text and the model's name."""
+    return hashlib.sha256(f"{EMBEDDING_MODEL}\n{text}".encode()).hexdigest()
+
+
+def kept_vectors(data_dir: Path) -> dict:
+    """The vectors ABOUT_VECTORS has: digest -> vector. {} when there is none or it cannot be read."""
+    try:
+        with np.load(Path(data_dir) / ABOUT_VECTORS, allow_pickle=False) as kept:
+            return dict(zip(kept["digests"].tolist(), kept["vectors"]))
+    except FileNotFoundError:
+        return {}
+    except Exception as error:
+        print(f"[search] The vectors kept of the passages about the documents could not be read, and are made again: "
+              f"{type(error).__name__}")
+        return {}
+
+
+def keep_vectors(data_dir: Path, kept: dict) -> None:
+    """Write `kept` (digest -> vector) as ABOUT_VECTORS, beside itself and then put in place, so that
+    a start of the app reads it whole or not at all. Nothing is written where the data folder has no
+    `embeddings` folder (erased): the ingest makes it again."""
+    path = Path(data_dir) / ABOUT_VECTORS
+    if not path.parent.is_dir():
+        return
+    beside = path.with_name(path.name + ".new")
+    try:
+        with open(beside, "wb") as file:
+            np.savez(file, digests=np.array(list(kept), dtype="U64"),
+                     vectors=np.vstack(list(kept.values())).astype(np.float32) if kept else np.zeros((0, 0), np.float32))
+        os.replace(beside, path)
+    except OSError as error:
+        print(f"[search] The vectors of the passages about the documents could not be kept: {type(error).__name__}")
 
 
 def said_as(sentence: str) -> str:
