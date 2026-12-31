@@ -662,7 +662,7 @@ def test_everything_the_face_shows_is_on_the_dial_that_turns():
     assert under_the_root == ["Rectangle", "Item", "Rectangle", "TapHandler", "Item", "RoundScreen"]
     dial = face[face.index("        id: dial\n"):face.index("    // Asleep, and when she has shut down: dark.")]
     assert "rotation: face.turned" in dial
-    for part in ("id: backdrop", 'color: "black"', 'objectName: "ring"', "Mark {", "id: user", "id: aura", "SettingsPage {",
+    for part in ("id: backdrop", 'color: "black"', 'objectName: "ring"', "Mark {", "id: conversation", "SettingsPage {",
                  "ReportPage {", "WifiPage {", "FilesPage {"):
         assert part in dial, part
     assert not re.search(r"^        (Rectangle|RoundScreen|TapHandler) ", dial, re.M)
@@ -1102,7 +1102,7 @@ Item {
     Loader {
         anchors.fill: parent
         source: pages.page ? "Other.qml" : "Face.qml"
-        onLoaded: { item.moving = Qt.binding(() => pages.moving); if (pages.page) item.mode = "listening" }
+        onLoaded: { item.moving = Qt.binding(() => pages.moving); if (pages.page) { item.turns = [{who: "user", says: ""}]; item.mode = "listening" } }
     }
 }
 """)
@@ -1213,10 +1213,10 @@ def test_the_turns_before_stay_above_and_the_newest_is_in_view(tmp_path):
               {"who": "user", "says": SAID["a long question"]}, {"who": "aura", "says": ANSWERED["a long sentence"]}]
     found, words = drawn(tmp_path, mode="listening", before=before)
     assert words["heard"] == "" and found["heard"][1] + found["heard"][3] <= ROOM[1], "his dots, at the bottom, in view"
-    assert "before" in found, "a bubble of a turn before is seen above it"
-    assert found["before"][1] < found["heard"][1]
+    assert found["answer"][1] < found["heard"][1], "her answer before is seen above it, the last she said"
+    assert words["answer"] == ANSWERED["a long sentence"]
     found, words = drawn(tmp_path, mode="speaking", heard="And on Saturdays?", answer=ANSWER, before=before)
-    assert words == {"heard": "And on Saturdays?", "answer": ANSWER}
+    assert (words["heard"], words["answer"]) == ("And on Saturdays?", ANSWER)
     stays_on_the_face(found)
 
 

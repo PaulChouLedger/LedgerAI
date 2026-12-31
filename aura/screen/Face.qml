@@ -721,6 +721,9 @@ Item {
             clip: true
             spacing: face.between
             boundsBehavior: Flickable.StopAtBounds
+            // Every row stays made while the conversation lasts: a row scrolled out of the cache is destroyed
+            // with its glass, and made again when a finger brings it back.
+            cacheBuffer: 100000
             model: ListModel { id: turnsSaid }
             property bool follows: true
             readonly property Item behind: backdrop     // a row's own `backdrop` would be the bubble's
@@ -746,14 +749,17 @@ Item {
             }
         }
         // More of it above: the top of the list fades into the black, so a bubble is seen to go on up there.
-        Rectangle {
+        Item {
             objectName: "more above"
             x: conversation.x; y: conversation.y; width: conversation.width; height: 64
             visible: conversation.visible && !conversation.atYBeginning
             opacity: conversation.opacity
-            gradient: Gradient {
-                GradientStop { position: 0; color: "black" }
-                GradientStop { position: 1; color: "transparent" }
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "black" }
+                    GradientStop { position: 1; color: "transparent" }
+                }
             }
         }
 

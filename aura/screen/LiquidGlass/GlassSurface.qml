@@ -51,7 +51,7 @@ Item {
     }
 
     function updateUniforms() {
-        if (width <= 0 || height <= 0) return
+        if (width <= 0 || height <= 0 || !Material) return      // (no Material: it is being destroyed, a row of a list)
         const values = Material.uniforms({
             radius: radius, dark: dark, tintAmount: tintAmount, light: [light.x, light.y], tint: tint,
             materialize: materialize, reducedTransparency: reducedTransparency, increasedContrast: increasedContrast,
