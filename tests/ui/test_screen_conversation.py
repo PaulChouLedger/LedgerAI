@@ -166,38 +166,24 @@ LONG = ["The home insurance policy with Northgate Mutual renews on the fourteent
 
 @pytest.fixture(scope="module")
 def full():
-    """The user, 31 December: "should show initial text clearly with trailing text that does not fit with .....
-    with user being able to scroll down to see remaining message. restore actively growing text bubble as more txt
-    comes in, once maxed out, end with .... and user able to scroll to read the rest"."""
+    """The user, 31 December, 14:58: "ideally it shows .... as it runs out of room and bubble down expands furhter to
+    accomodate. user can then scroll back up to read prior text if desired"; and at 15:00: "no need to show .... on
+    top of bubble. the fade is enough"."""
     steps = [["boot.complete", {}], ["listener.state", {"state": "waiting"}]] + asked(FIRST, LONG[:1]) + [["look", "growing"]]
     steps += [step for sentence in LONG[1:] for step in (["tts.started", {}], ["tts.sentence", {"text": sentence}], ["tts.finished", {}])]
-    steps += [["llm.finished", {}], ["look", "full"],
-              ["drag", [300, 150]], ["look", "read on"],
-              ["drag", [300, 60]], ["drag", [300, 60]], ["drag", [300, 60]], ["look", "at its end"],
-              ["drag", [180, 360]], ["drag", [180, 360]], ["drag", [180, 360]], ["drag", [180, 360]], ["look", "back"]]
+    steps += [["llm.finished", {}], ["look", "long"],
+              ["drag", [180, 360]], ["drag", [180, 360]], ["drag", [180, 360]], ["look", "scrolled up"]]
     return run(steps)
 
 
-def test_a_bubble_grows_with_the_words_until_it_is_as_tall_as_the_list(full):
-    growing, done = full["growing"]["hers"], full["full"]["hers"]
-    assert growing["shown"] == LONG[0] and not growing["more"], "a sentence fits: all of it, nothing cut"
-    assert growing["height"] < done["height"] <= done["tallest"]
+def test_a_bubble_grows_with_the_words_past_the_room_and_its_newest_are_in_view(full):
+    growing, long = full["growing"]["hers"], full["long"]["hers"]
+    assert growing["shown"] == LONG[0] and long["shown"] == " ".join(LONG), "nothing cut, nothing left out"
+    assert long["height"] > long["tallest"], "taller than the list's room"
+    assert full["long"]["at the end"] and full["long"]["more above"], "its end in view, the fade over what is above"
 
 
-def test_full_it_shows_its_beginning_and_ends_in_an_ellipsis(full):
-    hers = full["full"]["hers"]
-    assert hers["more"] and hers["from"] == 0 and hers["shown"].endswith("\u2026")
-    assert hers["shown"].startswith(LONG[0]), "the first words are in view, not scrolled away"
-    assert full["full"]["at the end"], "the list is at its newest"
-
-
-def test_a_finger_drawn_up_on_it_reads_it_on_to_its_end(full):
-    on, end = full["read on"]["hers"], full["at its end"]["hers"]
-    assert on["from"] > 0 and on["shown"].startswith("\u2026") and LONG[0] not in on["shown"]
-    assert not end["more"] and end["shown"].endswith(LONG[-1]), "the last words, with nothing after them"
-
-
-def test_drawn_down_it_goes_back_to_its_beginning_and_then_the_list_moves(full):
-    back = full["back"]
-    assert back["hers"]["from"] == 0 and back["hers"]["shown"].startswith(LONG[0])
-    assert back["y"] < full["full"]["y"] and FIRST in back["words"], "his question above it comes into view"
+def test_a_finger_scrolls_back_up_to_its_beginning(full):
+    up = full["scrolled up"]
+    assert up["y"] < full["long"]["y"] - 300 and not up["at the end"]
+    assert up["at the top"] and FIRST in up["words"], "his question and the beginning of her answer come down into view"

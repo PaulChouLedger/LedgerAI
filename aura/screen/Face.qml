@@ -752,44 +752,11 @@ Item {
                     objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "before"
                     backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
                     followsMovement: true
-                    // It grows with the words until it is as tall as the list, its type as it is; then it shows its
-                    // beginning and ends in an ellipsis, and a finger reads it on (the user, 31 December).
+                    // It grows with the words, however many, and the list follows its end: what does not fit is above,
+                    // under the fade, and a finger brings it down (the user, 31 December, 14:58).
                     words: turn.says; keepsTheEnd: false
-                    widest: 716; tallest: conversation.height; smallest: size
+                    widest: 716; tallest: 100000; smallest: size
                     x: turn.who === "user" ? 0 : turn.width - width
-                    DragHandler {
-                        // On a bubble that is full a finger moves its words a line at a time; what the words cannot
-                        // take, at their beginning or their end, moves the list.
-                        objectName: "reads on"
-                        target: null; xAxis.enabled: false
-                        enabled: bubble.more || bubble.from > 0
-                        grabPermissions: PointerHandler.TakeOverForbidden
-                        dragThreshold: 1                // before the list's own: the list would take the finger first
-                        property real used: 0
-                        onActiveChanged: {
-                            used = 0
-                            if (active) { conversation.follows = false; face.touched() }
-                            else conversation.follows = conversation.atYEnd && !bubble.more
-                        }
-                        // How far the finger has gone in the bubble's terms (the face may be drawn at another size).
-                        readonly property real gone: bubble.mapFromItem(null, 0, centroid.scenePosition.y).y
-                                                     - bubble.mapFromItem(null, 0, centroid.scenePressPosition.y).y
-                        onGoneChanged: {
-                            if (!active)
-                                return
-                            for (let moved = true; moved; ) {
-                                const d = gone - used
-                                moved = false
-                                if (d <= -bubble.line && bubble.more) { bubble.forward(); used -= bubble.line; moved = true }
-                                else if (d >= bubble.line && bubble.from > 0) { bubble.back(); used += bubble.line; moved = true }
-                                else if ((d < 0 && !bubble.more) || (d > 0 && bubble.from === 0)) {
-                                    const end = conversation.originY + Math.max(0, conversation.contentHeight - conversation.height)
-                                    conversation.contentY = Math.max(conversation.originY, Math.min(end, conversation.contentY - d))
-                                    used = gone
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
