@@ -1042,6 +1042,44 @@ def test_the_plan_of_many_documents_is_its_topics_and_its_matters_by_number(modu
         "each document in the first matter that names it"
 
 
+CASE = ["case/01/DOC001_Civil_Complaint.pdf", "case/01/DOC002_Answer.pdf", "case/04/DOC033_Ledger_Maya_Reed.pdf",
+        "case/04/DOC033_Ledger_Maya_Reed.xlsx", "case/05/DOC043_Interview_Maya_Reed.pdf", "case/05/DOC044_Interview_Daniel_Cho.pdf",
+        "case/09/A1_notes.md", "case/09/A1_other.md", "case/09/2019_minutes.md"]
+
+
+def test_a_document_of_many_is_named_by_the_code_its_name_begins_with(modules):
+    """The 9B named every one of the case's 108 so, 31 December ("DOC001; DOC002"), and none was found."""
+    w, _digest, _bus = modules
+    lower = w.called(CASE)
+    assert w._named("DOC001; doc044; DOC033", lower) == [CASE[0], CASE[5], CASE[2], CASE[3]], \
+        "a code the PDF and the workbook of one ledger begin with is both"
+    assert w._named("A1", lower) == [], "a code two documents of different names begin with is neither"
+    assert "2019" not in lower and w._named("2019", lower) == [], "a figure alone is a number, and no code"
+    assert w._named("8", lower) == [CASE[7]], "the list's numbers are as they were"
+
+
+def test_a_topic_line_that_asks_several_things_is_as_many_topics(modules):
+    """The 9B, the case's 108, 31 December: its ten things to find out on one TOPIC line, each followed by its
+    documents, and the report failed as "she could not tell what to look into"."""
+    w, _digest, _bus = modules
+    answer = ("KIND: A simulated legal case file set.\n\n"
+              "TOPIC: Do the allegations in the complaint align with the answers?; DOC001; DOC002; "
+              "Do the payments made to plaintiffs match the ledgers?; DOC033; Do the witness interviews agree?; "
+              "DOC043; DOC044; What is still owed?\n\n"
+              "MATTER: The alignment between the complaint and the defenses. DOC001; DOC002\n"
+              "The interviews of the plaintiffs. DOC043; DOC044\n")
+    kind, topics = w.topics_of_many(answer, CASE)
+    assert topics == [("Do the allegations in the complaint align with the answers?", CASE[:2]),
+                      ("Do the payments made to plaintiffs match the ledgers?", CASE[2:4]),
+                      ("Do the witness interviews agree?", CASE[4:6]),
+                      ("What is still owed?", CASE)]
+    assert w.matters_of(answer, CASE, w.called(CASE)) == [
+        ("The alignment between the complaint and the defenses", CASE[:2]), ("The interviews of the plaintiffs", CASE[4:6])], \
+        "a document after the words and a space is a document"
+    one = "TOPIC: Who signed; and when, the loan? | DOC001\n"
+    assert w.topics_of_many(one, CASE)[1] == [("Who signed; and when, the loan?", [CASE[0]])], "a line that asks one thing is as it was"
+
+
 def test_a_summary_of_108_documents_is_written_and_no_call_is_too_long(modules, tmp_path):
     w, digest, _bus = modules
     model = Counting(w)

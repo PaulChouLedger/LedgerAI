@@ -461,7 +461,14 @@ def _split(rest: str, lower: dict) -> tuple:
         if _named(left, lower) and not _named(right, lower):
             return right.strip(), _named(left, lower)
         return left.strip(), _named(right, lower)
-    parts = [part.strip() for part in rest.split(";")]
+    parts = []
+    for part in (part.strip() for part in rest.split(";")):
+        # ... and a document at the end of the words, after a space: "The alignment of ... defenses. DOC001; DOC002"
+        words, _, last = part.rpartition(" ")
+        if words and not _named(part, lower) and _named(last, lower):
+            parts += [words.strip(), last]
+        else:
+            parts.append(part)
     documents = [part for part in parts if _named(part, lower)]
     return ("; ".join(part for part in parts if part not in documents),
             list(dict.fromkeys(name for part in documents for name in _named(part, lower))))
@@ -502,7 +509,7 @@ def _named(documents: str, lower: dict) -> list:
             first, last = int(run.group(1)), int(run.group(2) or run.group(1))
             found += [lower[str(n)] for n in range(first, min(last, first + len(lower)) + 1) if str(n) in lower]
         elif d in lower:
-            found.append(lower[d])
+            found += list(lower[d]) if isinstance(lower[d], tuple) else [lower[d]]
         elif d in stems:
             found.append(stems[d])
     return list(dict.fromkeys(found))
@@ -516,6 +523,15 @@ def called(names: list) -> dict:
     for name, its in zip(names, last):
         if last.count(its) == 1:
             lower.setdefault(its, name)
+    # ... and the code its name begins with, where it has a figure and only names that differ from it in
+    # their ending begin with it, which it then stands for together: of the case's 108
+    # ("DOC001_Civil_Complaint_Simulated.pdf"; "DOC033_..._Maya_Reed.pdf" and ".xlsx") the 9B named every one so, 31 December
+    codes = [re.split(r"[_\s.-]", its, maxsplit=1)[0] for its in last]
+    for code in dict.fromkeys(codes):
+        its = [name for name, one in zip(names, codes) if one == code]
+        if re.search(r"\d", code) and not code.isdigit() and code not in lower \
+                and len({name.rsplit(".", 1)[0] for name in its}) == 1:
+            lower[code] = its[0] if len(its) == 1 else tuple(its)
     for n, name in enumerate(names, 1):
         lower[str(n)] = name
     return lower
@@ -531,10 +547,33 @@ def topics_of_many(answer: str, names: list) -> tuple:
         if head == "KIND" and not kind:
             kind = rest.rstrip(".")[:80]
         elif head == "TOPIC":
-            what, documents = _split(rest, lower)
-            if what:
-                topics.append((what.rstrip("."), documents or list(names)))
+            for one in _questions(rest, lower):
+                what, documents = _split(one, lower)
+                if what:
+                    topics.append((what.rstrip("."), documents or list(names)))
     return kind, topics[:TOPICS_MOST]
+
+
+def _questions(rest: str, lower: dict) -> list:
+    """A TOPIC line as the things it asks, each with the documents named after it: the 9B wrote the
+    case's twelve on one line, "Do the ... align ...?; DOC001; DOC002; ...; Do the initial ...?; DOC004; ..."
+    (31 December), and the report failed as having nothing to look into. A line that asks one thing,
+    or asks with no question mark, is as it was."""
+    parts = [part.strip() for part in rest.split(";")]
+    if sum(1 for part in parts if part.endswith("?")) < 2:
+        return [rest]
+    questions, words, documents = [], [], []
+    for part in parts:
+        if _named(part, lower):
+            documents.append(part)
+            continue
+        if documents and words:
+            questions.append("; ".join(words + documents))
+            words, documents = [], []
+        words.append(part)
+    if words:
+        questions.append("; ".join(words + documents))
+    return questions
 
 
 COMPARED_MOST = 4            # of TOPICS_MOST, the TOPIC lines beside a thing of each document
