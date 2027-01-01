@@ -1058,7 +1058,9 @@ def test_the_page_has_a_way_out_that_asks_first(upload):
     asks = page.split('<div class="leaving" id="leaving" hidden>')[1].split("</div>")[0]
     assert "<p>Sign out? This browser is then let in again only at Aura's screen.</p>" in asks
     assert '<button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button>' in asks
-    assert "fetch(location.origin + '/leave', { method: 'POST' })" in script and script.count("/leave") == 1
+    assert "fetch(location.origin + '/leave', { method: 'POST' })" in script and script.count("'/leave'") == 1
+    # The chat's stay, let in by her passcode, ends with it (c994d434); a browser let in to the chat alone has no other.
+    assert "fetch(location.origin + '/chat/leave', { method: 'POST' })" in script and "if (why === null && !onlyChat) {" in script
     assert "if (why !== null) { left.textContent = 'Not signed out: ' + why; return; }" in script
     assert "location.replace('/pair');" in script
     assert "[hidden] { display: none !important; }" in page
@@ -1200,7 +1202,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
         ".documents .remove", ".documents .remove::before", ".documents .rename", ".documents .rename::before", ".documents .box",
-        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before", ".chat .dots i"}, fixed
+        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before", ".chat .dots i", ".chat .passcode::before"}, fixed
     # a mark, the circle of a report being written, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
@@ -2176,7 +2178,9 @@ def test_the_page_asks_whether_it_is_still_let_in_and_goes_to_the_code_when_it_i
     assert "__STAY" not in page and "setInterval(stillLetIn, 30000);" in page
     asks = page[page.index("async function stillLetIn()"):page.index("setInterval(stillLetIn")]
     assert "fetch(location.origin + '/stay', { cache: 'no-store' })" in asks
-    assert "if (stay.let_in === false && !over) { over = true; location.replace('/pair'); }" in asks
+    # Not let in to the documents any more: to the code's page, unless the chat, let in by her passcode, still is.
+    assert "if (stay.let_in !== false || over || onlyChat) return;" in asks
+    assert "if (chatHolds) { over = false; chatAlone(); return; }\n  location.replace('/pair');" in asks
     assert "catch(e) {\n    return;" in asks, "a puck that is not reached ends nothing"
     assert "document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });" in page
     assert "window.addEventListener('pageshow', stillLetIn);" in page

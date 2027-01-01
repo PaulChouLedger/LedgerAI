@@ -6,6 +6,10 @@ given and sends is the server's (aura/device/upload.py, Chat, Aura connectivity'
 The answering is the conversation's (Aura Latency/quality's), and stood in for here by what it says on the bus.
 Here the page runs against the real server, in Chrome without a window, let in the way a phone is.
 
+The user, 31 December, 21:59: the chat is let in by her passcode, the one set at the puck, and not by the code on
+the screen; and it is answered while she is locked (c994d434). The passcode here is made up, and set with the
+lock's own code (boot/passcode.py).
+
 Everything said is made up, and some of it is markup, which must be shown as the characters it is.
 
 Skipped on a machine without Chrome, and so in the Linux container.
@@ -15,10 +19,16 @@ import types
 
 import pytest
 
+
+def upload_module():
+    import device.upload
+    return device.upload
+
 from test_upload_page_in_a_browser import CHROME, Chrome, chrome, upload, pytestmark     # noqa: F401  the browser, and what skips
 from test_upload_page_reports_in_a_browser import PHONE, device                              # noqa: F401  a device let in by the QR code
 
 RUNS = '<img src="x" onerror="window.ran = true">'
+PASSCODE = "418205"
 
 # What the Chat tab shows, as somebody reads it.
 SAYS = """(() => {
@@ -27,7 +37,9 @@ SAYS = """(() => {
     at: location.hash,
     tab: [...document.querySelectorAll('.tabs button')].filter(b => b.getAttribute('aria-selected') === 'true').map(b => b.textContent.trim()),
     files: seen('files'), reports: seen('reports'), chat: seen('chat'),
-    locked: seen('chat-locked'), none: seen('chat-none'), field: seen('chat-line'),
+    asks: seen('chat-asks'), asked: document.getElementById('chat-asks-said').textContent,
+    by: !document.getElementById('chat-by').disabled, none: seen('chat-none'), field: seen('chat-line'),
+    tabs: seen('tab-files'), out: document.querySelector('#leaving p').textContent,
     turns: [...document.getElementById('turns').children].map(e =>
       [e.className, e.querySelector('.dots') ? '...' : e.textContent]),
     send: !document.getElementById('chat-send').disabled,
@@ -39,9 +51,16 @@ SAYS = """(() => {
 
 
 @pytest.fixture
-def page(chrome, device):
-    """The page, let in by the key in the QR code, with the server hearing the conversation on the bus."""
+def page(chrome, device, tmp_path):
+    """The page, let in by the key in the QR code, with the server hearing the conversation on the bus and her
+    passcode set. The chat is not let in yet: `chat()` types the passcode, as he would."""
+    from boot.passcode import Passcode
     from core.bus import bus
+
+    kept = Passcode(tmp_path / "passcode.json", rounds=1)
+    kept.set(PASSCODE)
+    device.server.passcode = kept
+    device.server.chat_stays = upload_module().ChatStays(tmp_path / "chat_stays.json", kept)
 
     typed = []
     bus.on("chat.typed", lambda **said: typed.append(said))
@@ -55,12 +74,26 @@ def page(chrome, device):
         says=lambda: chrome.run(session, SAYS), run=lambda script: chrome.run(session, script),
         until=lambda script, what: chrome.until(session, script, what),
         tap=lambda what: chrome.run(session, "document.querySelector(%s).click()" % json.dumps(what)),
-        ask=lambda method, **about: chrome.ask(method, session, **about), bus=bus, typed=typed, server=device.server)
+        ask=lambda method, **about: chrome.ask(method, session, **about), bus=bus, typed=typed, server=device.server,
+        passcode=kept, session=session, at=device.at)
 
-    def chat() -> None:
+    def tab() -> None:
+        """The Chat tab, as the puck answers it: asking for the passcode, or the conversation."""
         page.run("chatDrawn = null")
         page.tap("#tab-chat")
-        page.until("!document.getElementById('chat').hidden && chatDrawn !== null", "the chat")
+        page.until("!document.getElementById('chat').hidden && chatIn !== null", "the chat")
+
+    def digits(typed: str) -> None:
+        """Typed into the passcode's field one digit at a time, as a phone's keyboard does."""
+        for digit in typed:
+            page.run("(() => { const f = document.getElementById('chat-passcode'); f.value += %s; f.dispatchEvent(new Event('input')); })()" % json.dumps(digit))
+
+    def chat() -> None:
+        """The Chat tab, let in by her passcode."""
+        tab()
+        if page.run("chatIn") is False:
+            digits(PASSCODE)
+        page.until("chatIn === true && chatDrawn !== null", "the chat, let in")
 
     def write(text: str) -> None:
         """Written in the field and sent with Enter, as on a computer."""
@@ -72,7 +105,7 @@ def page(chrome, device):
         page.until("JSON.stringify([...document.getElementById('turns').children].map(e => [e.className, e.querySelector('.dots') ? '...' : e.textContent])) === %s"
                    % json.dumps(json.dumps([list(turn) for turn in turns], separators=(",", ":"))), repr(turns))
 
-    page.chat, page.write, page.shows = chat, write, shows
+    page.tab, page.types, page.chat, page.write, page.shows = tab, digits, chat, write, shows
     before = len(chrome.errors())
     yield page
     device.server.chat.close()
@@ -87,7 +120,7 @@ def test_chat_is_a_third_view_beside_the_files_and_the_reports(page):
     page.chat()
     said = page.says()
     assert (said["tab"], said["files"], said["reports"], said["chat"], said["at"]) == (["Chat"], False, False, True, "#chat")
-    assert (said["none"], said["field"], said["turns"], said["locked"]) == (True, True, [], False)
+    assert (said["none"], said["field"], said["turns"], said["asks"]) == (True, True, [], False)
     page.run("history.back()")
     page.until("!document.getElementById('files').hidden && document.getElementById('chat').hidden", "the files, by the browser's back")
 
@@ -153,18 +186,102 @@ def test_a_line_sent_while_she_answers_is_refused_and_the_page_says_so(page):
     assert page.run("document.getElementById('chat-line').value") == "Second", "what he wrote stays, to be sent again"
 
 
-def test_while_she_is_locked_the_chat_says_so_and_shows_nothing_else(page):
-    page.bus.emit("llm.started", text="Who is the plumber?")
-    page.bus.emit("llm.finished")
+def test_the_chat_asks_for_her_passcode_and_is_let_in_by_it(page):
+    page.tab()
+    said = page.says()
+    assert (said["asks"], said["field"], said["none"], said["by"]) == (True, False, False, False), "asked, and nothing else shown"
+    assert page.run("document.activeElement.id") == "chat-passcode"
+    page.types(PASSCODE[:5])
+    assert page.says()["by"] is False and page.run("chatIn") is False, "five digits are not sent, nor can be"
+    page.types(PASSCODE[5:])
+    page.until("chatIn === true", "let in, once the sixth digit is typed")
+    said = page.says()
+    assert (said["asks"], said["none"], said["field"]) == (False, True, True)
+    assert page.passcode.wrong == 0
+
+
+def test_the_code_on_the_screen_is_not_the_chats_and_the_chat_stays_let_in(page):
+    """Let in to the documents by the QR code, the page is still asked for the passcode; let in once, the chat
+    holds when the page is loaded anew."""
+    page.tab()
+    assert page.says()["asks"] is True
+    page.types(PASSCODE)
+    page.until("chatIn === true", "let in")
+    page.run("location.reload()")
+    page.until("typeof showChat === 'function' && chatIn === true && !document.getElementById('chat').hidden", "the chat, after a reload")
+
+
+def test_a_wrong_passcode_is_said_and_the_field_is_empty_again(page):
+    page.tab()
+    page.types("000000")
+    page.until("document.getElementById('chat-asks-said').textContent !== ''", "what the puck said")
+    said = page.says()
+    assert (said["asks"], said["asked"]) == (True, "That is not her passcode.")
+    assert page.run("document.getElementById('chat-passcode').value") == ""
+    assert page.passcode.wrong == 1
+    page.types("4")
+    assert page.says()["asked"] == "", "typing again takes it away"
+
+
+def test_after_too_many_wrong_ones_the_wait_is_counted_down(page):
+    from boot import passcode as passcode_module
+    page.tab()
+    for _ in range(passcode_module.FREE_TRIES):
+        page.types("000000")
+        page.until("document.getElementById('chat-asks-said').textContent !== '' && document.getElementById('chat-passcode').value === ''", "refused")
+        page.run("document.getElementById('chat-asks-said').textContent = ''")
+    page.types("000000")
+    page.until("/^Try again in [0-9]+ seconds?\\.$/.test(document.getElementById('chat-asks-said').textContent)", "the wait")
+    first = page.says()["asked"]
+    assert page.says()["by"] is False, "held until the wait is over"
+    page.run("new Promise(r => setTimeout(r, 1200))")
+    assert page.says()["asked"] != first, "counted down"
+
+
+def test_with_no_passcode_yet_it_says_where_to_set_one(page):
+    page.passcode.forget()
+    page.tab()
+    page.types("123456")
+    page.until("document.getElementById('chat-asks-said').textContent !== ''", "what the puck said")
+    assert page.says()["asked"] == "Aura has no passcode yet. Set one at the puck, on the Security page."
+
+
+def test_while_she_is_locked_the_chat_is_answered(page):
+    """The user, 31 December, 21:50: the chat is for when nobody is at the puck, and she is locked then."""
     page.server.pairing.she_is_locked(True)
     page.chat()
-    page.until("!document.getElementById('chat-locked').hidden", "the chat, locked")
+    page.write("Who is the plumber?")
+    page.shows(("asked", "Who is the plumber?"), ("answer", "..."))
+    page.bus.emit("llm.started", text="Who is the plumber?", typed=1)
+    page.bus.emit("llm.sentence", text="Dev Okafor.")
+    page.bus.emit("llm.finished")
+    page.shows(("asked", "Who is the plumber?"), ("answer", "Dev Okafor."))
+
+
+def test_once_the_codes_stay_is_over_the_page_is_the_chat_alone(page):
+    """Let in to the documents for a quarter of an hour and to the chat for longer: after the first, the page
+    is not sent to the code's page while the chat holds, and shows nothing but the chat."""
+    page.chat()
+    page.run("fetch(location.origin + '/leave', { method: 'POST' })")       # the code's stay, over
+    page.run("stillLetIn()")
+    page.until("onlyChat === true", "the chat alone")
     said = page.says()
-    assert (said["locked"], said["field"], said["none"]) == (True, False, False)
-    assert page.run("document.getElementById('chat-locked').textContent") == "Aura is locked. Open her at her screen to chat."
-    page.server.pairing.she_is_locked(False)
-    page.until("!document.getElementById('chat-open').hidden", "and open again, by itself")
-    page.shows(("asked", "Who is the plumber?"), ("by", "Said at Aura"))
+    assert (said["chat"], said["files"], said["tabs"], said["at"]) == (True, False, False, "#chat")
+    assert said["out"] == "Sign out of the chat? This browser then needs her passcode again."
+    page.run("location.hash = ''")
+    page.until("location.hash === '#chat' && !document.getElementById('chat').hidden", "still the chat")
+    page.run("location.reload()")
+    page.until("typeof showChat === 'function' && onlyChat === true && chatIn === true", "the chat alone, after a reload")
+    page.write("Hello")
+    page.shows(("asked", "Hello"), ("answer", "..."))
+
+
+def test_signing_out_ends_the_chats_stay_too(page):
+    page.chat()
+    page.tap("#out")
+    page.tap("#leave")
+    page.until("location.pathname === '/pair'", "the code's page")
+    assert page.run("fetch(location.origin + '/chat?after=0').then(r => r.status)") == 401
 
 
 def test_an_empty_line_is_not_sent(page):

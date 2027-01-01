@@ -714,6 +714,22 @@ __HEAD__
   .chat .dots i:nth-child(3) { animation-delay: 0.3s; }
   @keyframes dot { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
   @media (prefers-reduced-motion: reduce) { .chat .dots i { animation-duration: 3.6s; } }
+  /* Her passcode, asked once on this browser: as the panel of the locked summaries, with a field for six digits. */
+  .chat .passcode { margin-top: 24px; padding: 40px 20px 32px; text-align: center; color: var(--muted);
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
+  .chat .passcode::before {
+    content: ""; display: block; width: 28px; height: 28px; margin: 0 auto 12px; background: var(--muted);
+    -webkit-mask: var(--lock) center / contain no-repeat; mask: var(--lock) center / contain no-repeat;
+  }
+  .chat .passcode p { max-width: 400px; margin: 0 auto; }
+  .chat .passcode .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
+  .chat .passcode input { width: 7.5em; padding: 8px 14px; font-size: 32px; letter-spacing: 0.14em; text-align: center; background: var(--ground); }
+  .chat .passcode button { padding: 13px 22px; }
+  .chat .passcode button:disabled { opacity: 0.4; cursor: default; }
+  .chat .passcode .err { margin-top: 16px; font-size: 14px; color: var(--warm); }
+  .chat .passcode .err:empty { display: none; }
+  /* Let in to the chat and not to the documents: the chat is the page. */
+  body.only-chat .tabs { display: none; }
   .chat .say { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; }
   .chat textarea {
     flex: 1; min-width: 0; max-height: 160px; padding: 13px 18px; resize: none; overflow-y: auto;
@@ -849,8 +865,12 @@ __HEAD__
 <main class="reports chat" id="chat" hidden>
 <h1>Chat</h1>
 <p class="about" id="chat-about">The same conversation as speaking to Aura. What you write here she answers here, in writing, and says nothing aloud.</p>
-<p class="locked" id="chat-locked" hidden>Aura is locked. Open her at her screen to chat.</p>
-<div id="chat-open">
+<form class="passcode" id="chat-asks" hidden>
+  <p>The chat is opened by Aura's passcode, the one set at her screen. This browser is then let in to the chat, and to nothing else.</p>
+  <div class="row"><input type="password" id="chat-passcode" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="Aura's passcode" aria-describedby="chat-asks-said"><button class="lit" id="chat-by">Open the chat</button></div>
+  <p class="err" id="chat-asks-said" role="alert"></p>
+</form>
+<div id="chat-open" hidden>
 <div class="turns" id="turns" role="log" aria-live="polite" aria-label="The conversation"></div>
 <p class="none" id="chat-none" hidden>Nothing said yet. Ask her about your documents, or anything else.</p>
 <form class="say" id="chat-form">
@@ -887,7 +907,12 @@ async function stillLetIn() {
   } catch(e) {
     return;                         // the puck is not reached: that ends nothing
   }
-  if (stay.let_in === false && !over) { over = true; location.replace('/pair'); }
+  if (stay.let_in !== false || over || onlyChat) return;
+  over = true;
+  let chatHolds = false;
+  try { chatHolds = (await fetch(location.origin + '/chat?after=' + Number.MAX_SAFE_INTEGER, { cache: 'no-store' })).ok; } catch(e) {}
+  if (chatHolds) { over = false; chatAlone(); return; }
+  location.replace('/pair');
 }
 setInterval(stillLetIn, __STAY_ASKED_EVERY_MS__);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });
@@ -1943,8 +1968,13 @@ document.getElementById('stay').addEventListener('click', () => { leaving.hidden
 document.getElementById('leave').addEventListener('click', async () => {
   let why = null;
   try {
-    const r = await fetch(location.origin + '/leave', { method: 'POST' });
-    if (!r.ok) why = (await r.json()).error;
+    // The chat's stay ends too; it is let in by her passcode, and stays otherwise.
+    const chatLeft = await fetch(location.origin + '/chat/leave', { method: 'POST' });
+    if (!chatLeft.ok) why = (await chatLeft.json()).error;
+    if (why === null && !onlyChat) {
+      const r = await fetch(location.origin + '/leave', { method: 'POST' });
+      if (!r.ok) why = (await r.json()).error;
+    }
   } catch(e) {
     why = 'connection error';
   }
@@ -2322,7 +2352,9 @@ function showPart() {
 const turns = el('turns'), chatLine = el('chat-line'), chatSend = el('chat-send');
 let chat = new Map();     // n -> the turn, as the puck last said it
 let chatAt = 0;           // the number of the last change the puck said
-let chatLocked = false;
+let chatIn = null;        // let in to the chat: null until the puck has said, then true, or false while it wants her passcode
+let onlyChat = false;     // let in to the chat and not to the documents (its code's stay is over)
+let chatWait = null;      // the countdown after too many wrong passcodes
 let chatAsked = 0, chatAgain = null;
 let chatDrawn = null;     // what the turns were last drawn from
 let chatSending = false;
@@ -2339,11 +2371,10 @@ async function showChat() {
   if (shown().chat && !document.hidden) {
     chatAgain = setTimeout(showChat, [...chat.values()].some(t => !t.done) ? __CHAT_WAITING_EVERY_MS__ : __CHAT_EVERY_MS__);
   }
-  if (r && r.status === 401) { stillLetIn(); return; }
-  if (r && r.status === 423) { chatLocked = true; drawChat(); return; }
+  if (r && r.status === 401) { chatIn = false; drawChat(); return; }
   // An answer that is no list (the puck is not reached): what is shown stays.
   if (!found || !Array.isArray(found.turns)) return;
-  chatLocked = false;
+  chatIn = true;
   for (const t of found.turns) if (t && Number.isInteger(t.n)) chat.set(t.n, t);
   if (Number.isInteger(found.at)) chatAt = found.at;
   drawChat();
@@ -2353,13 +2384,17 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && sh
 // The turns, from what the puck last said. Drawn anew only when that changed; the newest is kept in sight
 // when it was in sight, and not when he has scrolled back to read.
 function drawChat() {
-  el('chat-locked').hidden = !chatLocked;
-  el('chat-open').hidden = chatLocked;
+  const asks = chatIn === false;
+  if (el('chat-asks').hidden !== !asks) {
+    el('chat-asks').hidden = !asks;
+    if (asks) { el('chat-passcode').value = ''; setTimeout(() => el('chat-passcode').focus(), 0); }
+  }
+  el('chat-open').hidden = chatIn !== true;
   const list = [...chat.values()].sort((a, b) => a.n - b.n);
-  el('chat-none').hidden = chatLocked || list.length > 0;
+  el('chat-none').hidden = chatIn !== true || list.length > 0;
   const answering = list.some(t => !t.done);
   chatSend.disabled = chatSending || answering;
-  const now = JSON.stringify([chatLocked, list]);
+  const now = JSON.stringify([chatIn, list]);
   if (now === chatDrawn) return;
   chatDrawn = now;
   const atEnd = turns.scrollHeight - turns.scrollTop - turns.clientHeight < 40;
@@ -2407,8 +2442,7 @@ async function sendLine() {
     showChat();
     return;
   }
-  if (r && r.status === 401) { stillLetIn(); return; }
-  if (r && r.status === 423) { chatLocked = true; drawChat(); return; }
+  if (r && r.status === 401) { chatIn = false; drawChat(); return; }
   said.textContent = !r ? 'Not sent: the puck is not reached.' : 'Not sent: ' + String(j.error || 'refused');
   drawChat();
   showChat();
@@ -2422,8 +2456,57 @@ chatLine.addEventListener('keydown', e => {
 function fitLine() { chatLine.style.height = 'auto'; chatLine.style.height = chatLine.scrollHeight + 2 + 'px'; }
 chatLine.addEventListener('input', () => { fitLine(); if (el('chat-said').textContent) el('chat-said').textContent = ''; });
 
+// Her passcode, sent once it is six digits. What the puck says of a wrong one is said under it; after too many
+// it says how long to wait, and that is counted down here, with the button held until it is over.
+const passcode = el('chat-passcode'), chatBy = el('chat-by'), asksSaid = el('chat-asks-said');
+function passcodeReady() { chatBy.disabled = chatWait !== null || !/^[0-9]{6}$/.test(passcode.value); }
+passcode.addEventListener('input', () => {
+  passcode.value = passcode.value.replace(/[^0-9]/g, '').slice(0, 6);
+  if (chatWait === null) asksSaid.textContent = '';
+  passcodeReady();
+  if (!chatBy.disabled) sendPasscode();
+});
+el('chat-asks').addEventListener('submit', e => { e.preventDefault(); sendPasscode(); });
+passcodeReady();
+async function sendPasscode() {
+  if (chatBy.disabled) return;
+  chatBy.disabled = true;
+  let r = null, j = {};
+  try {
+    r = await fetch(location.origin + '/chat/pair', { method: 'POST', body: JSON.stringify({ passcode: passcode.value }) });
+    j = await r.json();
+  } catch(e) {}
+  passcode.value = '';
+  if (r && r.ok) { asksSaid.textContent = ''; chatIn = null; passcodeReady(); await showChat(); return; }
+  if (r && r.status === 429) {
+    let left = Math.max(1, Math.round(Number(j.wait_s) || 1));
+    clearInterval(chatWait);
+    const tell = () => { asksSaid.textContent = 'Try again in ' + left + (left === 1 ? ' second.' : ' seconds.'); };
+    tell();
+    chatWait = setInterval(() => {
+      left -= 1;
+      if (left > 0) { tell(); return; }
+      clearInterval(chatWait); chatWait = null; asksSaid.textContent = ''; passcodeReady(); passcode.focus();
+    }, 1000);
+  } else {
+    asksSaid.textContent = !r ? 'Not sent: the puck is not reached.' : String(j.error || 'Not taken.');
+    passcode.focus();
+  }
+  passcodeReady();
+}
+
+// Let in to the chat but not to the documents: the code's stay is over and her passcode's holds. The page is
+// then the chat and nothing else, and it is not sent to the page that asks for the code.
+function chatAlone() {
+  onlyChat = true;
+  document.body.classList.add('only-chat');
+  el('leaving').querySelector('p').textContent = 'Sign out of the chat? This browser then needs her passcode again.';
+  if (!shown().chat) location.replace('#chat'); else showView();
+}
+
 // Which of the views is shown, from the address.
 function showView() {
+  if (onlyChat && !shown().chat) { location.replace('#chat'); return; }
   const at = shown();
   el('files').hidden = at.reports || at.chat;
   el('reports').hidden = !at.reports;
