@@ -750,9 +750,16 @@ Item {
                 required property int index
                 required property string who
                 required property string says
-                width: conversation.width; height: bubble.height
+                // A new row comes in: it grows from nothing and the turns above make way, as the list follows its end
+                // (the user, 31 December: a bubble that came at once "flashes ... instead of having a smooth transition").
+                property real come: face.moving ? 0 : 1
+                Behavior on come { enabled: face.moving; NumberAnimation { duration: 350; easing.type: Easing.InOutCubic } }
+                Component.onCompleted: come = 1
+                width: conversation.width; height: bubble.height * come
+                opacity: come
                 SpeechBubble {
                     id: bubble
+                    eases: face.moving
                     objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "before"
                     backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
                     followsMovement: true

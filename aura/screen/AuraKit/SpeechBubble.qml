@@ -3,7 +3,8 @@
 // the latest are shown, as many as fit, after an ellipsis: what was said last is what the user is waiting to see.
 // (With `keepsTheEnd` off it is the first that are shown, before an ellipsis: a sentence Aura is saying is read
 // from its beginning.) So the bubble never grows past `widest` by `tallest`, whatever it is given.
-// Without words it shows three dots that move: the words are still to come.
+// Without words it shows three dots that move: the words are still to come. With `eases` it goes to a new size
+// smoothly, and its words are seen as the glass reaches them.
 //     SpeechBubble { backdrop: field; words: "Who is the plumber?"; pale: true; x: 130; y: 318 }
 import QtQuick
 import LiquidGlass
@@ -23,12 +24,18 @@ GlassSurface {
     readonly property real paddingAbove: 28  // above and below them
     readonly property bool waiting: words === ""
     readonly property real least: 112        // as high as one line of words makes it
+    property bool eases: false               // to a new size smoothly, not at once (a list's rows)
+    // The size its words make it; with `eases` the bubble gets there in a moment.
+    readonly property real fitsWidth: waiting ? 220 : Math.ceil(type.contentWidth) + 2 * padding
+    readonly property real fitsHeight: waiting ? least : Math.max(least, Math.ceil(type.contentHeight) + 2 * paddingAbove)
     readonly property color ink: pale ? Look.dark : Look.ink
     dark: !pale
     backdropColor: "black"
     radius: least / 2                        // round at its ends when it is one line; the face's limits for it count on that
-    width: waiting ? 220 : Math.ceil(type.contentWidth) + 2 * padding
-    height: waiting ? least : Math.max(least, Math.ceil(type.contentHeight) + 2 * paddingAbove)
+    width: fitsWidth
+    height: fitsHeight
+    Behavior on width { enabled: bubble.eases; NumberAnimation { duration: 350; easing.type: Easing.InOutCubic } }
+    Behavior on height { enabled: bubble.eases; NumberAnimation { duration: 350; easing.type: Easing.InOutCubic } }
     Row {
         visible: bubble.waiting
         anchors.centerIn: parent; spacing: 18
@@ -41,18 +48,23 @@ GlassSurface {
             }
         }
     }
-    Type {
-        id: type
-        visible: !bubble.waiting
-        // The room the words may take; the bubble is drawn round what they do take.
-        x: bubble.padding; y: (bubble.height - contentHeight) / 2
-        width: bubble.widest - 2 * bubble.padding; height: bubble.tallest - 2 * bubble.paddingAbove
-        onWidthChanged: if (bubble.ready) bubble.fit()      // the room has changed, and with it what fits
-        onHeightChanged: if (bubble.ready) bubble.fit()
-        size: bubble.size; weight: Look.strong
-        color: bubble.ink
-        wrapMode: Text.Wrap; elide: Text.ElideRight
-        fontSizeMode: Text.Fit; minimumPixelSize: bubble.smallest
+    // The words stand where they will be when the bubble has its size, and are not drawn past the glass meanwhile.
+    Item {
+        anchors.fill: parent
+        clip: bubble.eases
+        Type {
+            id: type
+            visible: !bubble.waiting
+            // The room the words may take; the bubble is drawn round what they do take.
+            x: bubble.padding; y: (bubble.fitsHeight - contentHeight) / 2
+            width: bubble.widest - 2 * bubble.padding; height: bubble.tallest - 2 * bubble.paddingAbove
+            onWidthChanged: if (bubble.ready) bubble.fit()      // the room has changed, and with it what fits
+            onHeightChanged: if (bubble.ready) bubble.fit()
+            size: bubble.size; weight: Look.strong
+            color: bubble.ink
+            wrapMode: Text.Wrap; elide: Text.ElideRight
+            fontSizeMode: Text.Fit; minimumPixelSize: bubble.smallest
+        }
     }
 
     // Which words are shown when not all fit is worked out here, not left to Qt, which cuts a text of more
