@@ -4392,3 +4392,55 @@ def test_what_is_named_in_order_is_taken_out_of_an_answer(rule):
                                "and hive rules alongside a summary of an upcoming honey fair in Alder Bay.") == [
         "basic skills like lighting a smoker", "winter feeding", "hive rules", "honey fair in Alder Bay"]
     assert rule.named_in_order("It is due on the first of May.") == []
+
+
+@pytest.mark.parametrize("said, again", [
+    ("Can you go a little deeper on swarming? I want a clear explanation.", True),
+    ("Can you explain this in a different way?", True), ("Do you have any other examples to portray what swarming is?", True),
+    ("Put it in simpler terms.", True), ("Give me another example.", True), ("I don't understand it.", True),
+    ("Are there any other examples in the guide?", False), ("What other examples does the document give?", False),
+    ("Is there another way to pay?", False), ("Was it paid in a different way?", False), ("Any other invoices?", False),
+    ("Do you have any other examples of what they pay for?", False), ("Can you give me another example of something I bought?", False),
+    ("Explain the contract.", False), ("What does the lease say?", False),
+])
+def test_what_asks_for_an_idea_to_be_explained_again(rule, said, again):
+    assert rule.wants_it_explained_again(said) is again
+
+
+@pytest.mark.parametrize("said, before, about, told", [
+    ("Can you explain this in a different way?", A_TURN, "ledger.md", True),
+    ("Do you have any other examples to show what the ledger is?", A_TURN, "ledger.md", True),     # and not "only what is new"
+    ("Can you explain this in a different way?", [], "ledger.md", False),                           # she has said nothing yet
+    ("Can you explain this in a different way?", A_TURN, "expenses.xlsx", False),                   # figures are no idea
+    ("How much was paid on the ledger?", A_TURN, "ledger.md", False),
+])
+def test_asked_to_explain_it_again_she_may_use_what_she_knows(rule, capsys, said, before, about, told):
+    """The test puck, 1 January: she said the document's own picture of an idea three times over."""
+    from ingest.memory.thread import Subject
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._thread.keep_to([])
+    engine._thread.subject = Subject((about,), (), ["What is the ledger?"])
+    engine._thread.keep_to = lambda earlier: None
+    list(engine.reply(said, list(before)))
+    asked = " ".join(last_of(messages) for messages, _settings in engine._llm.asked)
+    assert (rule.EXPLAIN_AGAIN in asked) == told
+    assert ("with an example of her own" in capsys.readouterr().out) == told
+    assert not (told and rule.ONLY_WHAT_IS_NEW in asked)
+
+
+@pytest.mark.parametrize("answer, a_term", [
+    ("Either party may end it on or after 1 September 2026 by six months' notice.", True), ("It is replaced within two years.", True),
+    ("You spent 4,738.06.", True), ("A rise is capped at four per cent.", True), ("It is due on May 1.", True),
+    ("A swarm is a colony that divides, so one hive becomes two.", False),
+    ("The guide points to a 1987 paper, and names nine plants.", False), ("It may be one of three things.", False),
+])
+def test_a_term_is_told_from_an_idea(rule, answer, a_term):
+    """Asked to put a lease's notice in a different way, she said "the end of August" for the first of September."""
+    assert rule.states_a_term(answer) is a_term
+
+
+def test_what_states_a_term_is_not_explained_with_a_picture_of_her_own(rule):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    turns = [A_TURN[0], {"role": "assistant", "content": "It is to be paid within thirty days."}]
+    list(engine.reply("Can you explain this in a different way?", turns))
+    assert rule.EXPLAIN_AGAIN not in " ".join(last_of(messages) for messages, _settings in engine._llm.asked)

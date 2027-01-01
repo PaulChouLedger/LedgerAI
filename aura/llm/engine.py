@@ -21,7 +21,7 @@ from typing import Callable, Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
-from llm.said import ends_the_conversation, named_in_order, only_thanks, tells_her_to_go_on, wants_it_in_more_detail
+from llm.said import ends_the_conversation, named_in_order, only_thanks, states_a_term, tells_her_to_go_on, wants_it_explained_again, wants_it_in_more_detail
 from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
 from llm.told import is_on as keeps_what_is_said
 from ingest.api import Exchange, Thread, rests_on, where
@@ -1186,6 +1186,15 @@ GO_ON_TO = ("[I am telling you to go on. Of what you named, tell me now about th
 MORE_DETAIL = ("[I am asking for more detail on what you said last. Say what my document says of the two or three most important things in it: "
                "for each a fact or an explanation that you have not told me. Four sentences at the most. Propose no steps and no order, do not say the "
                "summary again, and ask me nothing.]")
+# Asked to explain an idea again, further, in a different way or with other examples (llm/said.py, wants_it_explained_again), after
+# an answer: the passages are given as for any question, and this in place of the notes that hold her to them. "Ideally document
+# data is used factually but also to develop new ideas" (the user, 1 January): on the test puck she said the document's own picture
+# three times. The note parts an idea from what happened, for "any other examples" may ask for either. None: not told.
+EXPLAIN_AGAIN = ("[I have heard your answers above, and I am asking you to explain further. If it is an idea or how something works: explain it "
+                 "from what you know yourself, with an example or a picture of your own from everyday life that is neither in the passages nor in "
+                 "your answers above. Begin with it, work it through in three or four sentences, and do not say your earlier explanation or its "
+                 "examples again. It is yours: do not say that the document gives it. What the document states stays as it states it. If instead "
+                 "I ask for things that happened, or for what somebody did, paid or wrote, say only what the passages have.]")
 # ... and the first time he asks for more on a section she was given whole, this: with a word of there being nothing she
 # took it at once, in five conversations of six, with its licence and its pay never spoken of.
 WHAT_ELSE_OF_IT = ("[I have heard your answers above, and I am asking only for what is not in them. Look through the section for a part "
@@ -3002,10 +3011,20 @@ class LLMEngine:
                 and YES_OR_NO.search(prompt):
             by_record = OTHER_SIDE
             print("[llm_engine] She was told to say what points the other way")
+        # ... or to explain an idea again, from what she knows; not figures of a workbook, of which she then worked out a sum
+        # without the tax that the sheet does not have; nor a term she has just stated (the test puck, 1 January)
+        spoken_of = self._thread.subject.files if self._thread.subject is not None else [passage.file for passage in of_documents[:1]]
+        explains_again = EXPLAIN_AGAIN if (EXPLAIN_AGAIN and of_documents and not section and not broad and not goes_further
+                                           and turn_history and not any(WORKBOOK.search(file) for file in spoken_of)
+                                           and not states_a_term(turn_history[-1]["content"])
+                                           and wants_it_explained_again(prompt)) else ""
+        if explains_again:
+            by_record = ""
+            print("[llm_engine] She was told to explain it again from what she knows, with an example of her own")
         # ... and to say only what is new, when it asks for anything besides what she has said
         only_new = (self._what_else_it_says(earlier) if ASKS_WHAT_ELSE_IT_SAYS.search(prompt)
                     else WHAT_ELSE_OF_IT if section and WHAT_ELSE_OF_IT and not any(ASKS_WHAT_ELSE.search(one) for one in earlier)
-                    else ONLY_WHAT_IS_NEW) if (ONLY_WHAT_IS_NEW is not None and of_documents and not broad and ASKS_WHAT_ELSE.search(prompt)
+                    else ONLY_WHAT_IS_NEW) if (ONLY_WHAT_IS_NEW is not None and of_documents and not broad and not explains_again and ASKS_WHAT_ELSE.search(prompt)
                                         and any(turn["role"] == "assistant" for turn in turn_history)) else ""
         if only_new:
             print("[llm_engine] She was told to say only what she has not said yet, or that there is nothing else")
@@ -3038,7 +3057,7 @@ class LLMEngine:
             names = self._search.written_as(own, self.named) if NAMES_ARE is not None and self.named else []
             names_are = NAMES_ARE.format(names="; ".join(f'"{written}" {"is" if same else "may be"} {name}'
                                                          for written, name, same in names)) if names else ""
-            goes_on_from = self._goes_on_from(prompt, own)
+            goes_on_from = "" if explains_again else self._goes_on_from(prompt, own)
             yours = you_are(prompt, own, state.active_user_name)
             judge = JUDGE_NOTE.format(file=self.judging) if JUDGE_NOTE and self.judging else ""
             with_tax = WITH_TAX if WITH_TAX and any(BEFORE_TAX.search(passage.text) for passage in own) else ""
@@ -3051,7 +3070,7 @@ class LLMEngine:
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages, common), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, currency, counted, broad, no_such_time, its_month,
                                                                  go_on if goes_further and passages else "",
-                                                                 goes_on_from, judge, by_record, (CLAUSE_NOTE_AFTER if only_new else CLAUSE_NOTE.replace("{thoughts}", CLAUSE_THOUGHTS if ASKS_HER_THOUGHTS.search(prompt) else "")) if section else "", only_new) if part),
+                                                                 goes_on_from, judge, by_record, (CLAUSE_NOTE_AFTER if only_new else CLAUSE_NOTE.replace("{thoughts}", CLAUSE_THOUGHTS if ASKS_HER_THOUGHTS.search(prompt) else "")) if section else "", only_new, explains_again) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out

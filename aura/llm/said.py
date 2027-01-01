@@ -171,3 +171,47 @@ def named_in_order(answer: str) -> list:
             if part and len(part.split()) <= NAMED_WORDS and len(part) > 3 and part.lower() not in [one.lower() for one in named]:
                 named.append(part)
     return named if len(named) >= NAMED_AT_LEAST else []
+
+
+# Asked to explain an idea again: further, in a different way, more simply, or with other examples. The Orin NX, 1 January:
+# of an idea a document explains, she gave the document's picture three times over, and for "any other examples" the next
+# one the document has. What asks for what his papers have or say ("Any other examples in the guide?") is none of these.
+_ANOTHER = r"(?:another|other|different|new|more|further|additional|better|simpler|easier|real[- ]life|real[- ]world|everyday|concrete)"
+_EXPLAINED_AGAIN = re.compile("|".join([
+    rf"(?:\b(?:explain|put|say|describe|tell|phrase|show|word|try|go over)\b.{{0,60}}?\b|^\W*(?:(?:and|ok|okay|now|please|maybe)\W+)*)(?:in|with|using|try) (?:a |an |some |any )?(?:completely |very |slightly |little )?(?:{_ANOTHER}|plain(?:er)?|simple) (?:way|ways|words|terms|language|angle|manner)\b",
+    r"\banother way (?:to|of) (?:explain|put|say|describ|look|think|show|understand)\w*",
+    r"\b(?:explain|put|say|describe|phrase|show) (?:me )?(?:it|that|this|them|[\w' -]{2,40}?) (?:to me )?(?:again|differently|another way|more (?:simply|clearly)|(?:a (?:little|bit) )?(?:simpler|clearer|further)|like i'?m\b.*)",
+    rf"\b{_ANOTHER} (?:\w+ )?(?:examples?|analog(?:y|ies)|metaphors?|illustrations?|comparisons?|explanations?)\b",
+    r"\b(?:an|any|some) (?:analogy|analogies|metaphors?)\b",
+    r"\b(?:go|dive|dig) (?:(?:a )?(?:little|bit|lot)(?: bit)? )?deeper (?:on|into|in)\b(?=.*\b(?:explanation|explain|understand|idea|concept)\b)",
+    r"\b(?:clear(?:er)?|simpler?|better|fuller|deeper) explanation\b",
+    r"\bi (?:still )?(?:don'?t|do not|didn'?t|did not) (?:really |quite |fully )?(?:understand|get) (?:it|that|this|what you mean)\b",
+]), re.IGNORECASE)
+_OF_HIS_PAPERS = re.compile(
+    r"\b(?:in|from|on|does|do|did|has|have|say|says|according to) (?:the |my |our |this |that |these |those |any |other )*(?:\w+ )?"
+    r"(?:documents?|files?|papers?|guide|report|contract|agreement|records?|messages|emails?|notes?|spreadsheets?|invoices?|letters?|policy|manual|case)\b", re.IGNORECASE)
+
+
+# ... nor is what asks for more of what somebody did, paid or has ("Any other examples of what they pay for?")
+_OF_WHAT_WAS = re.compile(r"\bexamples? (?:of|where|when) .*\b(?:i|i've|we|we've|he|she|they|they've|you|my|our|his|her|their)\b", re.IGNORECASE)
+
+
+def wants_it_explained_again(said: str) -> bool:
+    """Whether `said` asks for an idea to be explained further, in a different way or with other examples."""
+    said = said.replace("\u2019", "'")
+    return bool(_EXPLAINED_AGAIN.search(said)) and not _OF_HIS_PAPERS.search(said) and not _OF_WHAT_WAS.search(said)
+
+
+# A date, a period, a sum or a share: what a lease or an invoice states, which a picture of her own blurs. Asked to put a lease's
+# notice "in a different way" she said "the end of August next year" for the first of September (the test puck, 1 January).
+_MONTHS = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+_COUNT = r"(?:\d[\d,.]*|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|sixty|ninety)"
+_A_TERM = re.compile(
+    rf"\b\d{{1,2}}(?:st|nd|rd|th)?(?: of)? {_MONTHS}\b|\b{_MONTHS} \d{{1,4}}\b|\b\d{{4}}-\d\d-\d\d\b"
+    rf"|\b{_COUNT}[- ](?:(?:calendar|business|working|full) )?(?:days?|weeks?|months?|years?|hours?)\b"
+    rf"|[$\u20ac\u00a3] ?\d|\b{_COUNT} ?(?:%|per ?cent|percent|dollars|euros|pounds)|\b\d{{1,3}}(?:,\d{{3}})+\b", re.IGNORECASE)
+
+
+def states_a_term(answer: str) -> bool:
+    """Whether `answer` states a date, a period, a sum or a share."""
+    return bool(_A_TERM.search(answer))
