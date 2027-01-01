@@ -819,6 +819,44 @@ HEARD_ONE_OF = '[You may have heard a name wrongly: for what you heard as "{hear
 SIDE_PASSAGES = 2
 COMPARES = re.compile(r"\b(compar\w+|versus|vs|than|or|between|both|differ\w*|against|beside)\b", re.IGNORECASE)
 MINE = re.compile(r"\b(mine|ours|my|our)\b", re.IGNORECASE)
+# ... and the two sides may be no things the ingest knows by name but two matters, records or figures
+# ("What is the difference between the boiler quote summary and the landlord's repair claim?"). Each half
+# is then looked up by itself among all the documents, the HALF_PASSAGES closest and the best by its
+# words, and it is asked for no document's whole, whatever it has of such a word: "summary" there had
+# her given the one document whose name fitted the other half, and answer that there was no such summary
+# (the Mac, 1 January). 0: one search, as until then.
+HALF_PASSAGES = 2
+_TWO_HALVES = (
+    re.compile(r"\b(?:differences?|comparison|discrepanc(?:y|ies)|relationship|connection|gap)\s+between\s+(?P<both>.+)", re.IGNORECASE),
+    re.compile(r"\bhow\s+(?:do|does|did)\s+(?P<one>.+?)\s+(?:compare|differ|relate|line up|square|fit)\s+(?:with|to|from|against)\s+(?P<other>.+)",
+               re.IGNORECASE),
+    re.compile(r"\bhow\s+(?:do|does|did|are)\s+(?P<both>.+?)\s+(?:compare|differ|different|interact|relate|fit together|line up)\b", re.IGNORECASE),
+    re.compile(r"\bcompare\s+(?P<one>.+?)\s+(?:with|to|against|versus|vs\.?)\s+(?P<other>.+)", re.IGNORECASE),
+    re.compile(r"\bcompare\s+(?P<both>.+)", re.IGNORECASE),
+)
+
+
+def two_halves(said: str) -> tuple:
+    """The two things `said` sets side by side, in its own words, or () when it does not say two. Of
+    several "and", the one before "the", "a" or whose it is parts them ("the terms and conditions and
+    the lease"); else the first."""
+    for shape in _TWO_HALVES:
+        found = shape.search(said.strip().rstrip("?.! "))
+        if not found:
+            continue
+        have = found.groupdict()
+        if have.get("both"):
+            parted = re.split(r",?\s+and\s+(?=(?:the|a|an|my|our|his|her|their|what)\b)", have["both"], maxsplit=1, flags=re.IGNORECASE)
+            if len(parted) < 2:
+                parted = re.split(r",?\s+and\s+", have["both"], maxsplit=1, flags=re.IGNORECASE)
+        else:
+            parted = [have["one"], have["other"]]
+        parted = [re.sub(r"^(?:the|a|an)\s+", "", half.strip(" ,"), flags=re.IGNORECASE) for half in parted]
+        if len(parted) == 2 and all(re.search(r"\w{3}", half) for half in parted):
+            return tuple(parted)
+    return ()
+
+
 # ... and a conversation is asked of the thing its last question named until another is named or
 # something is asked that does not go on (ingest/memory/thread.py, `side`). What goes on, and names
 # nothing, is also searched for among that thing's documents: "What about Brackenfield Cycles?" after
@@ -2029,11 +2067,13 @@ class LLMEngine:
             found, after = self._without(found, leave_out, asked), [passage for passage in after if passage.file not in leave_out]
         marks = [""] * len(found)
         their_list = self._their_list(said, found)
-        whole = [] if their_list else self._the_whole(said, asked, found)
-        in_short = their_list or ([] if whole else self._in_short(said, found))
+        # (what sets two matters side by side asks for the whole of neither, HALF_PASSAGES)
+        halves = two_halves(said) if HALF_PASSAGES and found and not their_list and not nearest_only else ()
+        whole = [] if their_list or halves else self._the_whole(said, asked, found)
+        in_short = their_list or ([] if whole or halves else self._in_short(said, found))
         # (the document she is to judge, for JUDGE_NOTE)
         self.judging = (whole or in_short)[0].file if (whole or in_short) and not their_list and self._judges(said) else ""
-        named_file = self._named_document(said) if SUBJECT_BY_ITS_WORDS and not (whole or in_short) else None
+        named_file = self._named_document(said) if SUBJECT_BY_ITS_WORDS and not (whole or in_short or halves) else None
         of_the_named = self._of_the_named_file(said, question, named_file, found) if named_file else []
         if of_the_named:
             found, marks, after, nearest_only = of_the_named, [""] * len(of_the_named), [], ""
@@ -2095,6 +2135,10 @@ class LLMEngine:
                 of_the_sides += self._search.of_a_side(sought, files, outside, found + of_the_sides, SIDE_PASSAGES)
         found += of_the_sides
         marks += [""] * len(of_the_sides)
+        # ... and, where the two are no things known by name, of each half of what it asks, the best
+        of_halves = [] if sides else self._of_the_halves(halves, found)
+        found += of_halves
+        marks += [""] * len(of_halves)
         # ... and of each document it names by its file's name, when it names more than one, the best of each
         of_each = [] if in_short or nearest_only else self._of_each_named(said, asked, found)
         found += of_each
@@ -2237,6 +2281,20 @@ class LLMEngine:
         if MINE_SAID.search(said):              # the user's own, as against the thing so far
             self._thread.side = (self._thread.side[0], True)
         return [self._thread.side]
+
+    def _of_the_halves(self, halves: tuple, found: list) -> list:
+        """Of each of `halves` (two_halves), the HALF_PASSAGES closest to it by itself and the best that
+        has its words, those that are not among `found`."""
+        have, more = {(passage.file, passage.text) for passage in found}, []
+        for half in halves:
+            for passage in [*self._search.find(half, HALF_PASSAGES, PASSAGE_MIN_SCORE),
+                            *self._search.by_words(half, HALF_PASSAGES, BY_WORDS_WITHIN)]:
+                if (passage.file, passage.text) not in have:
+                    have.add((passage.file, passage.text))
+                    more.append(passage)
+        if halves:          # (a count: what was asked is the user's own)
+            print(f"[llm_engine] It sets two things side by side: {len(more)} more passage(s), the best of each")
+        return more
 
     def _of_the_subject(self, said: str, question: str, subject, aside: bool, leads: bool, found: list[Found],
                         together: list[Found]) -> list[Found]:
@@ -3005,7 +3063,8 @@ class LLMEngine:
                 of_documents = list(found)
                 print(f"[llm_engine] What it copies out of {copied_of} other document(s) is left out: {len(found)} passage(s) have words of its own")
         common = (lambda sentence: self._search.is_common(sentence) or said_as(sentence) in copied) if its else None
-        broad = START_BROAD if START_BROAD is not None and not its and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
+        broad = START_BROAD if START_BROAD is not None and not its and of_documents and not no_such_time and OVERVIEW.search(prompt) \
+            and not (HALF_PASSAGES and two_halves(prompt)) else ""
         if broad:
             print("[llm_engine] She was told to start broad")
         # ... and to take them record by record, when it asks what they establish and they are of several

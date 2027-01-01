@@ -2550,6 +2550,42 @@ def test_asked_what_the_records_establish_she_is_told_to_take_them_record_by_rec
     assert "[llm_engine] She was told to take them record by record" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("said, halves", [
+    ("What is the difference between the boiler quote summary and the landlord's repair claim?",
+     ("boiler quote summary", "landlord's repair claim")),
+    ("What are the differences between the terms and conditions and the lease?", ("terms and conditions", "lease")),
+    ("How does Ana's estimate of the hours compare with the timesheet?", ("Ana's estimate of the hours", "timesheet")),
+    ("How do the brochure and the survey differ?", ("brochure", "survey")),
+    ("Compare the first quote with the final invoice.", ("first quote", "final invoice")),
+    ("Compare the lease and the addendum.", ("lease", "addendum")),
+    ("Compare my two leases.", ()),
+    ("What is the difference?", ()),
+    ("Summarize the lease and the addendum.", ()),
+    ("How do I compare?", ()),
+])
+def test_what_sets_two_matters_side_by_side_has_two_halves(rule, said, halves):
+    assert rule.two_halves(said) == halves
+
+
+def test_each_half_of_a_comparison_is_looked_up_by_itself_and_no_document_is_given_whole(rule, capsys, monkeypatch):
+    """"... the boiler quote summary ..." asks for no summary: it was given the one document whose name
+    fitted the other half, whole, and was answered that there was no such quote."""
+    claim = passage("The landlord claims 900 for repairs.", "Repair_Claim.pdf", 0.7)
+    more = passage("The claim is not itemised.", "Repair_Claim.pdf", 0.6)
+    quote = passage("Boiler, quoted at 2,300.", "Heating.pdf", 0.55)
+    said = "What is the difference between the boiler quote summary and the landlord's repair claim?"
+    engine = engine_with(rule, Model(), {said: [claim], "boiler quote summary": [quote], "landlord's repair claim": [claim]})
+    engine._search.found = type("Found", (dict,), {"__missing__": lambda self, key: []})(engine._search.found)
+    engine._search.documents = {"Repair_Claim.pdf": [claim, more], "Heating.pdf": [quote]}
+    list(engine.reply(said, []))
+    assert quote in engine.gave and claim in engine.gave
+    assert rule.START_BROAD not in last_of(engine._llm.asked[0][0])
+    assert "It sets two things side by side: 1 more passage(s)" in capsys.readouterr().out
+    monkeypatch.setattr(rule, "HALF_PASSAGES", 0)
+    list(engine.reply(said, []))
+    assert quote not in engine.gave, "0: one search, as before"
+
+
 def of_a_document(text, file, score=0.6):
     """A passage of one paragraph of `file`, which says where each of its sentences stands."""
     from llm.library import Found
