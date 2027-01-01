@@ -28,8 +28,20 @@ at a tap. The names of what a lot has not sent yet are kept in the browser
 (localStorage) while it is going, so a page that was closed in the middle
 says once, when it is opened again, which were not sent.
 
-"Sign out", at the top, ends this browser's stay: it asks first, says POST
-/leave, and goes to the page that asks for the six digits.
+**The page asks for her passcode before it shows anything, and opens on the
+chat** (the user, 1 January). Until the puck has taken the passcode (POST
+/chat/pair) the page is that one field. Then it is three views, Chat, Files
+and Reports, and the address says which (nothing after the `#`, or `#chat`,
+is the chat). Files and Reports are her documents, which the code on her
+screen opens and not her passcode: in a browser that is not let in to them
+the two show the room's switch and a field for the six digits in the
+documents' place (POST /documents/pair), and nothing is asked of the
+documents until then. A puck that has no passcode asks for none: its chat
+says where one is set, and the page opens on the files.
+
+"Sign out", at the top, ends both stays: it asks first, says POST /leave
+and then POST /chat/leave, and loads the page anew, which asks for her
+passcode.
 
 That page asks the device once, as it opens, whether this browser is let in
 already (GET /, which sends one that is not back to it), and is the upload
@@ -110,7 +122,8 @@ loaded and everything that changes something (a document sent or removed,
 the name). What the page asks by itself is not: how far the documents are
 (/documents), the name (/user), and whether it is still let in (/stay),
 which it asks every half minute and whenever it is looked at again. When it
-is not, the page goes to the one that asks for the code. A browser whose
+is not, the page loads itself anew, so that nothing of the documents is
+left in it, and Files and Reports ask for the room and the code. A browser whose
 stay is over still shows its cookie, which is worth nothing: it is answered
 401 "not let in any more", without the line that would have the browser put
 up its own password box, and "/" sends it to /pair.
@@ -716,22 +729,26 @@ __HEAD__
   .chat .dots i:nth-child(3) { animation-delay: 0.3s; }
   @keyframes dot { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
   @media (prefers-reduced-motion: reduce) { .chat .dots i { animation-duration: 3.6s; } }
-  /* Her passcode, asked once on this browser: as the panel of the locked summaries, with a field for six digits. */
-  .chat .passcode { margin-top: 24px; padding: 40px 20px 32px; text-align: center; color: var(--muted);
+  /* Her passcode, which the page asks for before anything else, and the code on her screen, which it asks for when
+     her documents are opened: as the panel of the locked summaries, with a field for six digits. */
+  .gate .passcode { margin-top: 24px; padding: 40px 20px 32px; text-align: center; color: var(--muted);
     background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
-  .chat .passcode::before {
+  .gate .passcode::before {
     content: ""; display: block; width: 28px; height: 28px; margin: 0 auto 12px; background: var(--muted);
     -webkit-mask: var(--lock) center / contain no-repeat; mask: var(--lock) center / contain no-repeat;
   }
-  .chat .passcode p { max-width: 400px; margin: 0 auto; }
-  .chat .passcode .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
-  .chat .passcode input { width: 7.5em; padding: 8px 14px; font-size: 32px; letter-spacing: 0.14em; text-align: center; background: var(--ground); }
-  .chat .passcode button { padding: 13px 22px; }
-  .chat .passcode button:disabled { opacity: 0.4; cursor: default; }
-  .chat .passcode .err { margin-top: 16px; font-size: 14px; color: var(--warm); }
-  .chat .passcode .err:empty { display: none; }
-  /* Let in to the chat and not to the documents: the chat is the page. */
-  body.only-chat .tabs { display: none; }
+  .gate .passcode p { max-width: 400px; margin: 0 auto; }
+  .gate .passcode .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 24px; }
+  .gate .passcode input { width: 7.5em; padding: 8px 14px; font-size: 32px; letter-spacing: 0.14em; text-align: center; background: var(--ground); }
+  .gate .passcode button { padding: 13px 22px; }
+  .gate .passcode button:disabled { opacity: 0.4; cursor: default; }
+  .gate .passcode .err { margin-top: 16px; font-size: 14px; color: var(--warm); }
+  .gate .passcode .err:empty { display: none; }
+  /* The room's word and its switch, over the digits: in one line, the switch as large as the one of the reports. */
+  .gate .passcode .room { align-items: center; gap: 14px; color: var(--ink); }
+  .gate .passcode .switch { padding: 0; }
+  /* Until her passcode is given the page is that and nothing else. */
+  body.gated .tabs, body.gated #out, body.gated .leaving { display: none; }
   .chat .say { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; }
   .chat textarea {
     flex: 1; min-width: 0; max-height: 160px; padding: 13px 18px; resize: none; overflow-y: auto;
@@ -784,17 +801,34 @@ __HEAD__
 <header class="top">
 <div class="line">__BRAND__<button type="button" id="out">Sign out</button></div>
 <div class="leaving" id="leaving" hidden>
-  <p>Sign out? This browser is then let in again only at Aura's screen.</p>
+  <p>Sign out? This browser then needs Aura's passcode again, and the code on her screen for her documents.</p>
   <footer><button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button></footer>
   <span class="err" id="left"></span>
 </div>
 <nav class="tabs" role="tablist" aria-label="What is shown">
-  <button type="button" role="tab" id="tab-files" aria-selected="true" aria-controls="files">Files</button>
-  <button type="button" role="tab" id="tab-reports" aria-selected="false" aria-controls="reports">Reports<i id="tab-mark" hidden></i></button>
   <button type="button" role="tab" id="tab-chat" aria-selected="false" aria-controls="chat">Chat</button>
+  <button type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="files">Files</button>
+  <button type="button" role="tab" id="tab-reports" aria-selected="false" aria-controls="reports">Reports<i id="tab-mark" hidden></i></button>
 </nav>
 </header>
-<main class="sheet" id="files">
+<main class="reports gate" id="gate" hidden>
+<h1>Aura</h1>
+<form class="passcode" id="chat-asks">
+  <p>Aura's dashboard is opened by her passcode, the one set at her screen.</p>
+  <div class="row"><input type="password" id="chat-passcode" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="Aura's passcode" aria-describedby="chat-asks-said"><button class="lit" id="chat-by">Open</button></div>
+  <p class="err" id="chat-asks-said" role="alert"></p>
+</form>
+</main>
+<main class="reports gate" id="code" hidden>
+<h1 id="code-of">Files</h1>
+<form class="passcode code" id="code-asks">
+  <p>Aura's documents are opened at her screen. Open Files there, and type the six digits it shows.</p>
+  <div class="row room"><span id="code-room-says">Room is secure</span><button type="button" class="switch" role="switch" id="code-room" aria-checked="false" aria-labelledby="code-room-says"><i></i></button></div>
+  <div class="row"><input type="text" id="code-digits" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="The six digits on Aura's screen" aria-describedby="code-said"><button class="lit" id="code-by">Connect</button></div>
+  <p class="err" id="code-said" role="alert"></p>
+</form>
+</main>
+<main class="sheet" id="files" hidden>
 <section class="send">
 <h1>Send documents</h1>
 <p>Aura reads each one, and can then be asked about it.</p>
@@ -867,11 +901,7 @@ __HEAD__
 <main class="reports chat" id="chat" hidden>
 <h1>Chat</h1>
 <p class="about" id="chat-about">The same conversation as speaking to Aura. What you write here she answers here, in writing, and says nothing aloud.</p>
-<form class="passcode" id="chat-asks" hidden>
-  <p>The chat is opened by Aura's passcode, the one set at her screen. This browser is then let in to the chat, and to nothing else.</p>
-  <div class="row"><input type="password" id="chat-passcode" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="Aura's passcode" aria-describedby="chat-asks-said"><button class="lit" id="chat-by">Open the chat</button></div>
-  <p class="err" id="chat-asks-said" role="alert"></p>
-</form>
+<p class="locked" id="chat-unset" hidden>Aura has no passcode yet. Set one at her screen, on the Security page, to write to her here.</p>
 <div id="chat-open" hidden>
 <div class="turns" id="turns" role="log" aria-live="polite" aria-label="The conversation"></div>
 <p class="none" id="chat-none" hidden>Nothing said yet. Ask her about your documents, or anything else.</p>
@@ -896,25 +926,42 @@ const UNSENT = 'aura.unsent';       // where this browser keeps the names of wha
 const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 const lastOf = path => path.slice(path.lastIndexOf('/') + 1);
 
-// This browser's stay ends by itself: a quarter of an hour after the last thing done here, and two
-// hours after it was let in at the latest. The puck is asked whether it still holds, every half
-// minute and whenever the page is looked at again, and when it does not the page goes to the one
-// that asks for the code. Asking is not doing something: a page left open keeps no stay alive.
-let over = false;
+// This browser's stay with her documents (Files and Reports), which the code on her screen lets it in to,
+// ends by itself: a quarter of an hour after the last thing done here, and two hours after it was let in at
+// the latest. The puck is asked whether it holds when Files or Reports is first opened, every half minute
+// after, and whenever the page is looked at again; while it does not, those two ask for the room and the
+// code in the documents' place, and the chat is as it was. Asking is not doing something: a page left open
+// keeps no stay alive.
+//
+// When a stay that held is over, the page is loaded anew: nothing of the documents is then left in it (their
+// names, the summaries, the user's name), shown or not. A line he was writing to her is carried over that
+// one load, in this tab's own store, and taken out of it as the page begins.
+const WRITTEN = 'aura.chat.written';
+let filesIn = null;        // let in to her documents: null until the puck has said, then true or false
 async function stillLetIn() {
-  if (over) return;
+  if (!entered) return;
+  if (filesIn === null && shown().chat) return;      // not asked before Files or Reports is opened
   let stay;
   try {
     stay = await (await fetch(location.origin + '/stay', { cache: 'no-store' })).json();
   } catch(e) {
     return;                         // the puck is not reached: that ends nothing
   }
-  if (stay.let_in !== false || over || onlyChat) return;
-  over = true;
-  let chatHolds = false;
-  try { chatHolds = (await fetch(location.origin + '/chat?after=' + Number.MAX_SAFE_INTEGER, { cache: 'no-store' })).ok; } catch(e) {}
-  if (chatHolds) { over = false; chatAlone(); return; }
-  location.replace('/pair');
+  const holds = stay.let_in !== false;
+  if (holds === filesIn || !entered) return;
+  if (filesIn === true) {
+    try { if (chatLine.value) sessionStorage.setItem(WRITTEN, chatLine.value); } catch(e) {}
+    location.reload();
+    return;
+  }
+  filesIn = holds;
+  if (holds) docsBegin();
+  showView();
+}
+// What is asked of the puck once this browser is let in to her documents: which there are, and the user's name.
+function docsBegin() {
+  showDocuments();
+  fetch(location.origin + '/user').then(r => r.json()).then(j => { if (typeof j.name === 'string') who.value = j.name; }).catch(() => {});
 }
 setInterval(stillLetIn, __STAY_ASKED_EVERY_MS__);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });
@@ -1959,9 +2006,9 @@ async function removeThem() {
   removing = null; picking = false; picked.clear();
   draw();
 }
-showDocuments();
 
-// The way out. It asks first: after it this browser is let in again only at the device.
+// The way out, of the chat and of her documents both (the user, 1 January). It asks first: after it this
+// browser needs her passcode again, and for her documents the code on her screen.
 const out = document.getElementById('out');
 const leaving = document.getElementById('leaving');
 const left = document.getElementById('left');
@@ -1970,25 +2017,26 @@ document.getElementById('stay').addEventListener('click', () => { leaving.hidden
 document.getElementById('leave').addEventListener('click', async () => {
   let why = null;
   try {
-    // The chat's stay ends too; it is let in by her passcode, and stays otherwise.
-    const chatLeft = await fetch(location.origin + '/chat/leave', { method: 'POST' });
-    if (!chatLeft.ok) why = (await chatLeft.json()).error;
-    if (why === null && !onlyChat) {
-      const r = await fetch(location.origin + '/leave', { method: 'POST' });
-      if (!r.ok) why = (await r.json()).error;
+    // Her documents' stay first, which the puck may refuse to end: the chat's is then left as it is too. It is
+    // asked whether or not Files was opened here: a browser that came by the code has a stay all the same.
+    // (One that has none, or whose stay is over by now, is answered 401, which is as good as ended.)
+    const r = await fetch(location.origin + '/leave', { method: 'POST' });
+    if (!r.ok && r.status !== 401) why = String((await r.json()).error);
+    if (why === null) {
+      const chatLeft = await fetch(location.origin + '/chat/leave', { method: 'POST' });
+      if (!chatLeft.ok) why = String((await chatLeft.json()).error);
     }
   } catch(e) {
     why = 'connection error';
   }
   if (why !== null) { left.textContent = 'Not signed out: ' + why; return; }
   try { localStorage.removeItem(UNSENT); } catch(e) {}
-  location.replace('/pair');        // the page that asks for the code
+  location.replace('/');            // the page anew, which asks for her passcode
 });
 
 // The user's name, as the puck has it.
 const who = document.getElementById('name');
 const saved = document.getElementById('saved');
-fetch(location.origin + '/user').then(r => r.json()).then(j => { who.value = j.name; });
 document.getElementById('who').addEventListener('submit', async e => {
   e.preventDefault();
   const say = (text, kind) => { saved.textContent = text; saved.className = kind; };
@@ -2003,9 +2051,11 @@ document.getElementById('who').addEventListener('submit', async e => {
 });
 
 // --- The summary reports ---------------------------------------------------------------------------
-// Files and Reports are two views of this one page, and which is shown is in the address, after the
-// `#`: `#reports` is the list of summaries and `#reports/ID` is one of them, to be read. So the
-// browser's own way back goes from a summary to the list and from the list to the files.
+// Chat, Files and Reports are three views of this one page, and which is shown is in the address, after
+// the `#`: nothing, or `#chat`, is the chat, which the page opens on (the user, 1 January); `#files` is the
+// documents; `#reports` is the list of summaries and `#reports/ID` is one of them, to be read. So the
+// browser's own way back goes from a summary to the list and from the list to where he was. On a puck
+// that has no passcode nobody can write to her here, and the page opens on the files.
 // What Aura wrote is her words about his documents, and every character of it, and of what the puck
 // says about it, is put into the page as text (textContent): nothing of it is ever read as markup.
 const el = id => document.getElementById(id);
@@ -2025,11 +2075,12 @@ const shown = () => {     // { reports, id } from the address
   const at = location.hash.slice(1).split('/');
   let id = null;
   if (at[0] === 'reports' && at.length > 1) { try { id = decodeURIComponent(at.slice(1).join('/')); } catch(e) {} }
-  return { reports: at[0] === 'reports', chat: at[0] === 'chat', id: id || null };
+  const reports = at[0] === 'reports', files = at[0] === 'files' || (noPasscode && !reports && at[0] !== 'chat');
+  return { reports: reports, files: files, chat: !reports && !files, id: id || null };
 };
-tabFiles.addEventListener('click', () => { location.hash = ''; });
+tabFiles.addEventListener('click', () => { location.hash = 'files'; });
 tabReports.addEventListener('click', () => { location.hash = 'reports'; });
-tabChat.addEventListener('click', () => { location.hash = 'chat'; });
+tabChat.addEventListener('click', () => { location.hash = 'chat'; if (noPasscode) enter(); });    // she may have one by now
 el('summary-back').addEventListener('click', () => { location.hash = 'reports'; });
 
 // An hour of the day as the puck's face says the time, with which half of the day: "1:00 AM".
@@ -2139,7 +2190,7 @@ async function showSummaries() {
   sumFailed = {};
   if (said || JSON.stringify(sums) !== sumsDrawn) drawSummaries();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) showSummaries(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && filesIn === true) showSummaries(); });
 
 // The reports' view, from what the puck last said. Drawn anew only when that changed, as the files are.
 function drawSummaries() {
@@ -2338,7 +2389,7 @@ async function openSummary(id) {
 // Which part of the reports is shown, from the address: the list, or one summary. While she is locked
 // it is the list's part, which says that she is, whatever the address: nothing of what she wrote is shown.
 function showPart() {
-  const at = shown(), one = at.id !== null && !(sums && sums.locked);
+  const at = shown(), one = at.reports && at.id !== null && filesIn === true && !(sums && sums.locked);
   el('summaries').hidden = one;
   el('summary').hidden = !one;
   if (!one) { opened = null; showSummary(null); }
@@ -2354,8 +2405,9 @@ function showPart() {
 const turns = el('turns'), chatLine = el('chat-line'), chatSend = el('chat-send');
 let chat = new Map();     // n -> the turn, as the puck last said it
 let chatAt = 0;           // the number of the last change the puck said
-let chatIn = null;        // let in to the chat: null until the puck has said, then true, or false while it wants her passcode
-let onlyChat = false;     // let in to the chat and not to the documents (its code's stay is over)
+let chatIn = null;        // let in by her passcode: null until the puck has said, then true, or false while it wants it
+let noPasscode = false;   // the puck has none: nobody is let in to the chat, and the page is her documents', by the code
+let entered = false;      // past the page that asks for her passcode (or there is none to ask for)
 let chatWait = null;      // the countdown after too many wrong passcodes
 let chatAsked = 0, chatAgain = null;
 let chatDrawn = null;     // what the turns were last drawn from
@@ -2373,7 +2425,7 @@ async function showChat() {
   if (shown().chat && !document.hidden) {
     chatAgain = setTimeout(showChat, [...chat.values()].some(t => !t.done) ? __CHAT_WAITING_EVERY_MS__ : __CHAT_EVERY_MS__);
   }
-  if (r && r.status === 401) { chatIn = false; drawChat(); return; }
+  if (r && r.status === 401) { chatIn = false; if (entered && !noPasscode) enter(); else drawChat(); return; }
   // An answer that is no list (the puck is not reached): what is shown stays.
   if (!found || !Array.isArray(found.turns)) return;
   chatIn = true;
@@ -2381,17 +2433,18 @@ async function showChat() {
   if (Number.isInteger(found.at)) chatAt = found.at;
   drawChat();
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && shown().chat) showChat(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !entered || !shown().chat) return;
+  if (noPasscode) enter(); else showChat();         // a puck that had no passcode may have one by now
+});
 
 // The turns, from what the puck last said. Drawn anew only when that changed; the newest is kept in sight
 // when it was in sight, and not when he has scrolled back to read.
 function drawChat() {
-  const asks = chatIn === false;
-  if (el('chat-asks').hidden !== !asks) {
-    el('chat-asks').hidden = !asks;
-    if (asks) { el('chat-passcode').value = ''; setTimeout(() => el('chat-passcode').focus(), 0); }
-  }
+  el('chat-unset').hidden = !noPasscode;
+  const shut = el('chat-open').hidden;
   el('chat-open').hidden = chatIn !== true;
+  if (shut && chatIn === true && chatLine.value && !el('chat').hidden) fitLine();     // a line carried over a load
   const list = [...chat.values()].sort((a, b) => a.n - b.n);
   el('chat-none').hidden = chatIn !== true || list.length > 0;
   const answering = list.some(t => !t.done);
@@ -2444,7 +2497,7 @@ async function sendLine() {
     showChat();
     return;
   }
-  if (r && r.status === 401) { chatIn = false; drawChat(); return; }
+  if (r && r.status === 401) { chatIn = false; enter(); return; }
   said.textContent = !r ? 'Not sent: the puck is not reached.' : 'Not sent: ' + String(j.error || 'refused');
   drawChat();
   showChat();
@@ -2457,8 +2510,14 @@ chatLine.addEventListener('keydown', e => {
 // The field grows with what is written, up to a few lines, and then scrolls.
 function fitLine() { chatLine.style.height = 'auto'; chatLine.style.height = chatLine.scrollHeight + 2 + 'px'; }
 chatLine.addEventListener('input', () => { fitLine(); if (el('chat-said').textContent) el('chat-said').textContent = ''; });
+// A line that was being written when the page was loaded anew (her documents' stay was over): here again, and kept nowhere.
+try {
+  const written = sessionStorage.getItem(WRITTEN);
+  sessionStorage.removeItem(WRITTEN);
+  if (written) chatLine.value = written.slice(0, __CHAT_LINE_CHARS__);
+} catch(e) {}
 
-// Her passcode, sent once it is six digits. What the puck says of a wrong one is said under it; after too many
+// Her passcode, which the page asks for before it shows anything else, sent once it is six digits. What the puck says of a wrong one is said under it; after too many
 // it says how long to wait, and that is counted down here, with the button held until it is over.
 const passcode = el('chat-passcode'), chatBy = el('chat-by'), asksSaid = el('chat-asks-said');
 function passcodeReady() { chatBy.disabled = chatWait !== null || !/^[0-9]{6}$/.test(passcode.value); }
@@ -2479,7 +2538,7 @@ async function sendPasscode() {
     j = await r.json();
   } catch(e) {}
   passcode.value = '';
-  if (r && r.ok) { asksSaid.textContent = ''; chatIn = null; passcodeReady(); await showChat(); return; }
+  if (r && r.ok) { asksSaid.textContent = ''; chatIn = null; passcodeReady(); await enter(); return; }
   if (r && r.status === 429) {
     let left = Math.max(1, Math.round(Number(j.wait_s) || 1));
     clearInterval(chatWait);
@@ -2497,33 +2556,117 @@ async function sendPasscode() {
   passcodeReady();
 }
 
-// Let in to the chat but not to the documents: the code's stay is over and her passcode's holds. The page is
-// then the chat and nothing else, and it is not sent to the page that asks for the code.
-function chatAlone() {
-  onlyChat = true;
-  document.body.classList.add('only-chat');
-  el('leaving').querySelector('p').textContent = 'Sign out of the chat? This browser then needs her passcode again.';
-  if (!shown().chat) location.replace('#chat'); else showView();
+// The room and the code on her screen, which her documents are opened by: asked for in the place of Files and
+// of Reports, when one of them is opened in a browser that is not let in to them (the user, 1 January: "clking
+// document tab then shows the room secure/code generated by puck ... rather than being shown at initial log
+// in"). What the puck says of a code it does not take is said under it, in the puck's words.
+const codeRoom = el('code-room'), codeDigits = el('code-digits'), codeBy = el('code-by'), codeSaid = el('code-said');
+let codeSending = false;
+function codeReady() {
+  codeBy.disabled = codeSending || codeRoom.getAttribute('aria-checked') !== 'true' || !/^[0-9]{6}$/.test(codeDigits.value);
+}
+codeRoom.addEventListener('click', () => {
+  const on = codeRoom.getAttribute('aria-checked') !== 'true';
+  codeRoom.setAttribute('aria-checked', on ? 'true' : 'false');
+  codeSaid.textContent = '';
+  codeReady();
+  if (on) codeDigits.focus();
+});
+codeDigits.addEventListener('input', () => {
+  codeDigits.value = codeDigits.value.replace(/[^0-9]/g, '').slice(0, 6);
+  codeSaid.textContent = '';
+  codeReady();
+});
+el('code-asks').addEventListener('submit', e => { e.preventDefault(); sendCode(); });
+codeReady();
+async function sendCode() {
+  if (codeBy.disabled) return;
+  codeSending = true;
+  codeReady();
+  let r = null, j = {};
+  try {
+    r = await fetch(location.origin + '/documents/pair', { method: 'POST', body: JSON.stringify({ room: true, code: codeDigits.value }) });
+    j = await r.json();
+  } catch(e) {}
+  codeSending = false;
+  codeDigits.value = '';
+  if (r && r.ok) {
+    codeSaid.textContent = '';
+    codeRoom.setAttribute('aria-checked', 'false');
+    codeReady();
+    filesIn = true;
+    docsBegin();
+    showView();
+    return;
+  }
+  codeSaid.textContent = !r ? 'Not sent: the puck is not reached.' : String(j.error || 'Not taken.');
+  codeReady();
+  codeDigits.focus();
 }
 
-// Which of the views is shown, from the address.
+// The way in: her passcode, before anything else (the user, 1 January: "trying to access dashboard should ask
+// for puck passcode and defeualt to starting in chat interface"). The puck says whether this browser has given
+// it (GET /chat answers 401 until it has). A puck that has none says so to a passcode that is no passcode
+// (409, and nothing is counted as a wrong one): there is nothing to ask for then, the chat says that she
+// has none, and her documents are opened by the code on her screen, as they always were.
+let enterAgain = null;
+async function enter() {
+  clearTimeout(enterAgain);
+  if (chatIn !== true) {
+    let r = null;
+    try { r = await fetch(location.origin + '/chat?after=' + chatAt, { cache: 'no-store' }); } catch(e) {}
+    if (r && r.ok) chatIn = true;
+    else if (r && r.status === 401) {
+      chatIn = false;
+      let asked = null;
+      try { asked = await fetch(location.origin + '/chat/pair', { method: 'POST', body: '{}' }); } catch(e) {}
+      noPasscode = !!asked && asked.status === 409;
+    } else {
+      // The puck is not reached: asked again in a moment, and the page asks for her passcode meanwhile.
+      chatIn = false;
+      enterAgain = setTimeout(() => { if (!entered) enter(); }, 2000);
+    }
+  }
+  entered = chatIn === true || noPasscode;
+  showView();
+}
+
+// Which of the views is shown, from the address; or, before her passcode is given, the page that asks for it.
 function showView() {
-  if (onlyChat && !shown().chat) { location.replace('#chat'); return; }
   const at = shown();
-  el('files').hidden = at.reports || at.chat;
-  el('reports').hidden = !at.reports;
-  el('chat').hidden = !at.chat;
-  tabFiles.setAttribute('aria-selected', at.reports || at.chat ? 'false' : 'true');
+  const docs = at.files || at.reports;          // what the code on her screen opens
+  const asksCode = entered && docs && filesIn === false;
+  document.body.classList.toggle('gated', !entered);
+  const gateWas = el('gate').hidden;
+  el('gate').hidden = entered;
+  el('code').hidden = !asksCode;
+  el('files').hidden = !(entered && at.files && filesIn === true);
+  el('reports').hidden = !(entered && at.reports && filesIn === true);
+  el('chat').hidden = !(entered && at.chat);
+  tabFiles.setAttribute('aria-selected', at.files ? 'true' : 'false');
   tabReports.setAttribute('aria-selected', at.reports ? 'true' : 'false');
   tabChat.setAttribute('aria-selected', at.chat ? 'true' : 'false');
+  if (!entered) {
+    clearTimeout(sumsAgain);
+    clearTimeout(chatAgain);
+    if (gateWas) { passcode.value = ''; passcodeReady(); passcode.focus(); }
+    return;
+  }
+  if (docs && filesIn === null) stillLetIn();
+  if (asksCode) el('code-of').textContent = at.reports ? 'Reports' : 'Files';
   showPart();
-  if (at.reports) showSummaries(); else clearTimeout(sumsAgain);
-  if (at.chat) { showChat(); drawChat(); } else clearTimeout(chatAgain);
+  if (at.reports && filesIn === true) showSummaries(); else clearTimeout(sumsAgain);
+  // (A puck without a passcode is not asked for the turns: it lets nobody in to them.)
+  if (at.chat) {
+    if (noPasscode) clearTimeout(chatAgain); else showChat();
+    drawChat();
+    if (chatIn === true && chatLine.value) fitLine();
+  } else clearTimeout(chatAgain);
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', showView);
 window.addEventListener('beforeprint', () => { el('summary-of').open = true; });     // on paper with what it was written from
-showView();
+enter();
 </script>
 </body>
 </html>
@@ -2800,7 +2943,7 @@ __HEAD__
   // in is sent back here by "/", which is not followed, where any other address would answer with the
   // browser's own password box.
   if (window.fetch) fetch("/", { redirect: "manual", cache: "no-store" }).then(function (r) {
-    if (r.ok) location.replace("/");
+    if (r.ok) location.replace("/#files");
   }).catch(function () {});
 })();
 </script>
@@ -2828,13 +2971,13 @@ _LET_IN_HTML = """\
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="1;url=/">
+<meta http-equiv="refresh" content="1;url=/#files">
 <meta name="theme-color" content="#08070a">
 <title>AuraVision</title>
 <style>html { background: #08070a; } a { color: #ece6de; }</style>
-<script>location.replace('/');</script>
+<script>location.replace('/#files');</script>
 </head>
-<body><a href="/">AuraVision</a></body>
+<body><a href="/#files">AuraVision</a></body>
 </html>
 """
 

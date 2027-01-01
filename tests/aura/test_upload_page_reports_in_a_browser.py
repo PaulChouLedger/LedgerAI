@@ -190,8 +190,9 @@ def row_says(page, words: str) -> None:
 # --- the two views -------------------------------------------------------------------
 
 def test_the_page_opens_on_the_files_and_reports_is_a_view_beside_them(page):
+    """The address in the QR code brings a browser to the files, which is what it was scanned for."""
     said = page.says()
-    assert (said["tab"], said["files"], said["reports"], said["at"]) == (["Files"], True, False, "")
+    assert (said["tab"], said["files"], said["reports"], said["at"]) == (["Files"], True, False, "#files")
     page.reports()
     said = page.says()
     assert (said["tab"], said["files"], said["reports"], said["list"], said["one"]) == (["Reports"], False, True, True, False)
@@ -752,7 +753,7 @@ def test_on_a_phone_nothing_is_wider_than_the_screen_and_what_is_tapped_is_as_ta
           return { wide: document.documentElement.scrollWidth,
                    low: tapped.filter(e => box(e).height < 44 && !e.classList.contains('switch')).map(e => e.id || e.textContent),
                    broken: tapped.filter(e => e.tagName === 'BUTTON' && e.textContent && box(e).height > 60).map(e => e.textContent),
-                   switch: document.querySelector('.switch') ? box(document.querySelector('.switch')).height + 16 : 50 };
+                   switch: document.querySelector('#reports .switch') ? box(document.querySelector('#reports .switch')).height + 16 : 50 };
         })()""")
 
     list = measured()

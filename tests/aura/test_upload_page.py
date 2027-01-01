@@ -1059,17 +1059,23 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
 
 def test_the_page_has_a_way_out_that_asks_first(upload):
     """The user, 14 December: "also need a sign out or exit button". What forgets the browser is the
-    server's (`POST /leave`); the page asks it, and then is the page that asks for the code."""
+    server's (`POST /leave` for her documents, `POST /chat/leave` for the chat); the page asks both (the
+    user, 1 January), and then is loaded anew, which asks for her passcode."""
     page = upload.page_html()
     script = page[page.index("<script>"):]
     asks = page.split('<div class="leaving" id="leaving" hidden>')[1].split("</div>")[0]
-    assert "<p>Sign out? This browser is then let in again only at Aura's screen.</p>" in asks
+    assert "<p>Sign out? This browser then needs Aura's passcode again, and the code on her screen for her documents.</p>" in asks
     assert '<button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button>' in asks
     assert "fetch(location.origin + '/leave', { method: 'POST' })" in script and script.count("'/leave'") == 1
-    # The chat's stay, let in by her passcode, ends with it (c994d434); a browser let in to the chat alone has no other.
-    assert "fetch(location.origin + '/chat/leave', { method: 'POST' })" in script and "if (why === null && !onlyChat) {" in script
+    # The chat's stay, let in by her passcode, ends with it (c994d434). Her documents' is asked to end first,
+    # whether or not Files was opened here: a puck that refuses keeps both, and the page says why.
+    assert "fetch(location.origin + '/chat/leave', { method: 'POST' })" in script and script.count("'/chat/leave'") == 1
+    way_out = script[script.index("document.getElementById('leave').addEventListener('click'"):script.index("location.replace('/');")]
+    assert way_out.index("'/leave'") < way_out.index("if (why === null) {") < way_out.index("'/chat/leave'") and "filesIn" not in way_out
+    assert "if (!r.ok && r.status !== 401) why = String((await r.json()).error);" in way_out, "a stay that is over is as good as ended"
+    assert "/pair'" not in script.replace("'/chat/pair'", "").replace("'/documents/pair'", ""), "the page that asks for the code is not gone to"
     assert "if (why !== null) { left.textContent = 'Not signed out: ' + why; return; }" in script
-    assert "location.replace('/pair');" in script
+    assert "location.replace('/');            // the page anew, which asks for her passcode" in script
     assert "[hidden] { display: none !important; }" in page
 
 
@@ -1209,7 +1215,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
         ".documents .remove", ".documents .remove::before", ".documents .rename", ".documents .rename::before", ".documents .box",
-        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before", ".chat .dots i", ".chat .passcode::before"}, fixed
+        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before", ".chat .dots i", ".gate .passcode::before"}, fixed
     # a mark, the circle of a report being written, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
@@ -1261,7 +1267,8 @@ def test_the_page_has_a_layout_of_its_own_for_a_computers_window(upload):
 def test_the_page_shows_the_name_and_sends_a_new_one(upload):
     page = upload.page_html()
     assert '<input type="text" id="name" maxlength="60" autocomplete="off">' in page
-    assert "fetch(location.origin + '/user').then(r => r.json()).then(j => { who.value = j.name; });" in page
+    # Asked once this browser is let in to her documents; an answer that is no name (it is not) is not shown.
+    assert "fetch(location.origin + '/user').then(r => r.json()).then(j => { if (typeof j.name === 'string') who.value = j.name; }).catch(() => {});" in page
     assert "fetch(location.origin + '/user', { method: 'POST', body: JSON.stringify({ name: who.value }) })" in page
     assert "__" not in page, "every placeholder was filled in"
 
@@ -1763,7 +1770,7 @@ def test_the_address_in_the_qr_code_lets_the_first_browser_in_and_the_next_not(s
     status, headers, body = request(server, "GET", "/p/" + key, password=None)
     assert status == 200
     token = cookie_of(headers)
-    assert b"location.replace('/')" in body, "it goes on to the page, and the key is not kept in the browser's history"
+    assert b"location.replace('/#files')" in body, "it goes on to the page's files, and the key is not kept in the browser's history"
     assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
     assert key.encode() not in body and token.encode() not in body
 
@@ -1801,7 +1808,7 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     script = body[body.index(b"<script>"):body.index(b"</script>")]
     assert body.count(b"<script>") == 1 and b"XMLHttpRequest" not in script
     assert script.count(b"fetch(") == 1 and b'fetch("/", { redirect: "manual", cache: "no-store" })' in script
-    assert b'if (r.ok) location.replace("/");' in script and b"/user" not in script and b"/documents" not in script
+    assert b'if (r.ok) location.replace("/#files");' in script and b"/user" not in script and b"/documents" not in script
     status, headers, _nothing = request(server, "GET", "/", password=None, headers={"Sec-Fetch-Mode": "cors"})
     assert (status, headers["Location"]) == (303, "/pair") and "WWW-Authenticate" not in headers, "which is what it relies on"
     assert b"code.value.length === boxes.length" in script and b"go.disabled = !(on && full)" in script
@@ -1824,7 +1831,7 @@ def test_the_code_is_taken_only_after_room_is_secure_has_been_slid_to_the_right(
     status, headers, body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
     assert status == 403 and "Set-Cookie" not in headers and server.pairing.shown()["code"] == code
     status, headers, body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None)
-    assert status == 200 and b"location.replace('/')" in body and cookie_of(headers)
+    assert status == 200 and b"location.replace('/#files')" in body and cookie_of(headers)
 
 
 @pytest.mark.parametrize("typed", ["{code}", "{a} {b}", " {a}-{b} "])
@@ -1833,7 +1840,7 @@ def test_the_code_lets_a_computer_in_once(server, typed):
     code = server.pairing.shown()["code"]
     form = "code=" + typed.format(code=code, a=code[:3], b=code[3:]).replace(" ", "+") + "&room=1"
     status, headers, body = request(server, "POST", "/pair", body=form.encode(), password=None)
-    assert status == 200 and b"location.replace('/')" in body
+    assert status == 200 and b"location.replace('/#files')" in body
     token = cookie_of(headers)
     assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
     status, headers, body = request(server, "POST", "/pair", body=form.encode(), password=None)
@@ -2178,16 +2185,22 @@ def test_a_page_is_told_whether_it_is_still_let_in_and_for_how_long(server, time
     assert capfd.readouterr().out == "[upload] wrong password from 127.0.0.1\n"
 
 
-def test_the_page_asks_whether_it_is_still_let_in_and_goes_to_the_code_when_it_is_not(upload):
-    """The script, by its words; tests/aura/test_upload_page_in_a_browser.py runs it."""
+def test_the_page_asks_whether_it_is_still_let_in_and_asks_for_the_code_when_it_is_not(upload):
+    """The script, by its words; tests/aura/test_upload_page_in_a_browser.py runs it. Since 1 January the page
+    stays where it is: Files and Reports ask for the room and the code in the documents' place, and the chat,
+    which her passcode opened, is as it was."""
     page = upload.page_html()
     assert upload.STAY_ASKED_EVERY_MS == 30000
     assert "__STAY" not in page and "setInterval(stillLetIn, 30000);" in page
     asks = page[page.index("async function stillLetIn()"):page.index("setInterval(stillLetIn")]
     assert "fetch(location.origin + '/stay', { cache: 'no-store' })" in asks
-    # Not let in to the documents any more: to the code's page, unless the chat, let in by her passcode, still is.
-    assert "if (stay.let_in !== false || over || onlyChat) return;" in asks
-    assert "if (chatHolds) { over = false; chatAlone(); return; }\n  location.replace('/pair');" in asks
+    assert "if (!entered) return;" in asks, "nothing is asked of her documents before her passcode is given"
+    assert "if (filesIn === null && shown().chat) return;" in asks, "nor before Files or Reports is opened"
+    assert "const holds = stay.let_in !== false;\n  if (holds === filesIn || !entered) return;\n" in asks
+    # A stay that held and is over: the page anew, so that nothing of the documents is left in it. Not gone anywhere else.
+    assert "if (filesIn === true) {\n    try { if (chatLine.value) sessionStorage.setItem(WRITTEN, chatLine.value); } catch(e) {}\n    location.reload();\n    return;\n  }" in asks
+    assert "filesIn = holds;\n  if (holds) docsBegin();\n  showView();" in asks
+    assert "location.replace" not in asks and "onlyChat" not in page and "chatAlone" not in page
     assert "catch(e) {\n    return;" in asks, "a puck that is not reached ends nothing"
     assert "document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });" in page
     assert "window.addEventListener('pageshow', stillLetIn);" in page
@@ -2671,7 +2684,8 @@ def test_a_screens_file_that_is_missing_is_not_found_and_the_page_still_opens(se
 
 
 def test_the_page_a_qr_code_opens_is_of_the_grounds_colour_before_it_goes_on(upload):
-    assert "html { background: #08070a; }" in upload._LET_IN_HTML and "location.replace('/')" in upload._LET_IN_HTML
+    assert "html { background: #08070a; }" in upload._LET_IN_HTML and "location.replace('/#files')" in upload._LET_IN_HTML
+    assert '<meta http-equiv="refresh" content="1;url=/#files">' in upload._LET_IN_HTML and '<a href="/#files">' in upload._LET_IN_HTML
 
 
 def test_nothing_on_the_pages_moves_by_itself(upload):

@@ -252,8 +252,10 @@ def page(chrome, device):
     chrome.ask("Network.clearBrowserCookies", session)
     device.server.pairing.open()
     chrome.ask("Page.navigate", session, url=device.at + "/p/" + device.server.pairing.shown()["key"])
-    chrome.until(session, "location.pathname === '/' && document.getElementById('tools') !== null && typeof showDocuments === 'function'",
-                 "the page, after the QR code's address")
+    # (This device has no passcode, so the page asks for none; the files are shown once the puck has said that
+    # this browser is let in to them.)
+    chrome.until(session, "location.pathname === '/' && typeof showDocuments === 'function' && filesIn === true && !document.getElementById('files').hidden",
+                 "the page's files, after the QR code's address")
     chrome.run(session, "localStorage.clear()")
     page = types.SimpleNamespace(
         says=lambda: chrome.run(session, SAYS),
@@ -265,7 +267,7 @@ def page(chrome, device):
         network=lambda **how: chrome.network(session, **how),
         go=lambda url: chrome.ask("Page.navigate", session, url=url),
         open=lambda: (chrome.ask("Page.navigate", session, url=device.at + "/"),
-                      chrome.until(session, "document.readyState === 'complete' && (location.pathname === '/pair' || typeof showDocuments === 'function')",
+                      chrome.until(session, "document.readyState === 'complete' && (location.pathname === '/pair' || (typeof showDocuments === 'function' && filesIn !== null))",
                                    "the page again")))
     before = len(chrome.errors())
     yield page
@@ -655,8 +657,14 @@ def test_a_browser_that_is_not_let_in_is_asked_for_the_code_as_before(chrome, de
 
 # --- the way out -------------------------------------------------------------------------
 
+# What the page shows in the documents' place, in a browser that is not let in to them: the room and the code.
+ASKS_FOR_THE_CODE = ("filesIn === false && !document.getElementById('code').hidden && document.getElementById('files').hidden"
+                     " && document.getElementById('reports').hidden")
+
+
 def test_the_way_out_asks_first_and_then_this_browser_is_asked_for_the_code(page, device):
-    """The user, 14 December: "also need a sign out or exit button"."""
+    """The user, 14 December: "also need a sign out or exit button". Since 1 January the page is then loaded
+    anew, which asks for her passcode; this device has none, so it is its files, which ask for the code."""
     said = page.says()
     assert (said["out"], said["leaving"]) == (True, False) and device.server.pairing.shown()["paired"] == 1
     page.tap("#out")
@@ -666,10 +674,11 @@ def test_the_way_out_asks_first_and_then_this_browser_is_asked_for_the_code(page
     assert (page.says()["out"], page.says()["leaving"], device.leave.asked) == (True, False, 0)
     page.tap("#out")
     page.tap("#leave")
-    page.until("location.pathname === '/pair'", "the page that asks for the code")
+    page.until(ASKS_FOR_THE_CODE, "the files, asking for the code")
     assert device.leave.asked == 1 and device.server.pairing.shown()["paired"] == 0, "the device has forgotten it"
     page.open()
-    assert page.run("location.pathname") == "/pair", "and the page is not given to this browser any more"
+    page.until(ASKS_FOR_THE_CODE, "and the documents are not given to this browser any more")
+    assert page.says()["files"] == [] and page.run("fetch(location.origin + '/documents').then(r => r.status)") == 401
 
 
 def test_when_the_device_does_not_let_it_out_the_page_says_so_and_stays(page, device):
@@ -707,8 +716,9 @@ def asks_often(upload, monkeypatch):
     monkeypatch.setattr(upload, "STAY_ASKED_EVERY_MS", 200)
 
 
-def test_a_page_left_open_goes_to_the_one_that_asks_for_the_code_when_its_stay_is_over(asks_often, page, device, upload, monkeypatch):
-    """Nobody touches it. It asks by itself all the while, and that keeps no stay alive."""
+def test_a_page_left_open_asks_for_the_code_when_its_stay_is_over_and_has_nothing_of_the_documents_left(asks_often, page, device, upload, monkeypatch):
+    """Nobody touches it. It asks by itself all the while, and that keeps no stay alive. Since 1 January the
+    page stays where it is (the chat may still be let in) and is loaded anew, so that nothing is left in it."""
     from device import pairing
     put_on_the_device(device, "boiler.txt")
     page.open()
@@ -716,16 +726,15 @@ def test_a_page_left_open_goes_to_the_one_that_asks_for_the_code_when_its_stay_i
     asked = asked_whether_let_in(upload, monkeypatch)
     began = time.monotonic()
     monkeypatch.setattr(pairing, "STAY_UNUSED_S", 2.0)      # where it is a quarter of an hour
-    page.until("location.pathname === '/pair' && document.querySelectorAll('.box').length === 6", "the six boxes")
+    page.until(ASKS_FOR_THE_CODE, "the room and the code, in the files' place")
     assert time.monotonic() - began >= 1.0, "not before its time"
     assert len(asked) >= 3, "it asked meanwhile, and was let in until it was not"
     assert "boiler.txt" not in page.run("document.documentElement.innerHTML"), "nothing of the documents is left in it"
+    assert page.run("listed.length") == 0 and page.says()["files"] == [], "nor in what the script holds"
     assert device.server.pairing.shown()["paired"] == 0, "and the screen's files page counts it no longer"
     page.open()
-    assert page.run("location.pathname") == "/pair", "the page is not given to this browser until it is let in again"
-    page.run("history.back(); 0")
-    time.sleep(0.5)
-    assert page.run("location.pathname") != "/", "nor is the page of before one step back"
+    page.until(ASKS_FOR_THE_CODE, "the documents are not given to this browser until it is let in again")
+    assert "boiler.txt" not in page.run("document.documentElement.innerHTML")
 
 
 def test_a_page_that_is_looked_at_again_asks_at_once_and_does_not_wait_its_half_minute(page, device, upload, monkeypatch):
@@ -735,8 +744,105 @@ def test_a_page_that_is_looked_at_again_asks_at_once_and_does_not_wait_its_half_
     time.sleep(0.5)
     assert page.run("location.pathname") == "/" and asked == [], "it has not asked yet"
     page.run("document.dispatchEvent(new Event('visibilitychange')); 0")
-    page.until("location.pathname === '/pair'", "the page that asks for the code")
-    assert len(asked) == 1
+    page.until(ASKS_FOR_THE_CODE, "the room and the code, in the files' place")
+    assert asked, "asked at once"
+
+
+# --- the room and the code, in the documents' place ---------------------------------------------
+#
+# The user, 1 January: "clking document tab then shows the room secure/code generated by puck in files page
+# screen rather than being shown at initial log in". The form is the page's; what it is answered is the
+# server's (POST /documents/pair, Aura connectivity's).
+
+CODE_SAYS = """(() => {
+  const seen = id => { const e = document.getElementById(id); return !e.hidden && e.getClientRects().length > 0; };
+  return { code: seen('code'), files: seen('files'), reports: seen('reports'), of: document.getElementById('code-of').textContent,
+           room: document.getElementById('code-room').getAttribute('aria-checked'), by: !document.getElementById('code-by').disabled,
+           typed: document.getElementById('code-digits').value, said: document.getElementById('code-said').textContent,
+           tabs: [...document.querySelectorAll('.tabs button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim()),
+           tab: [...document.querySelectorAll('.tabs button')].filter(b => b.getAttribute('aria-selected') === 'true').map(b => b.textContent.trim()) };
+})()"""
+TYPE_CODE = "(() => { const f = document.getElementById('code-digits'); f.value += %s; f.dispatchEvent(new Event('input')); })()"
+
+
+def not_let_in_any_more(page, device) -> None:
+    """The documents' stay is over, and the page has seen it."""
+    assert device.server.pairing.forget_all() == 1
+    page.run("document.dispatchEvent(new Event('visibilitychange')); 0")
+    page.until(ASKS_FOR_THE_CODE, "the room and the code, in the files' place")
+
+
+def test_files_ask_for_the_room_and_the_code_and_the_right_code_opens_them(page, device, upload):
+    put_on_the_device(device, "boiler.txt")
+    not_let_in_any_more(page, device)
+    said = page.run(CODE_SAYS)
+    assert (said["code"], said["files"], said["reports"], said["of"]) == (True, False, False, "Files")
+    assert (said["tab"], said["tabs"]) == (["Files"], ["Chat", "Files", "Reports"]), "the tabs are as they were"
+    assert (said["room"], said["by"], said["said"]) == ("false", False, "")
+    # Six digits without the room: not to be sent. The room without six digits: neither.
+    page.run(TYPE_CODE % '"000000"')
+    assert page.run(CODE_SAYS)["by"] is False
+    page.tap("#code-room")
+    assert (page.run(CODE_SAYS)["room"], page.run(CODE_SAYS)["by"]) == ("true", True)
+    page.run("document.getElementById('code-digits').value = '00000'; document.getElementById('code-digits').dispatchEvent(new Event('input'))")
+    assert page.run(CODE_SAYS)["by"] is False
+    # A wrong one: the puck says so, in its words, and the field is empty again.
+    code = device.server.pairing.shown()["code"]
+    page.run("document.getElementById('code-digits').value = ''")
+    page.run(TYPE_CODE % json.dumps("".join("1" if digit == "0" else "0" for digit in code)))
+    page.tap("#code-by")
+    page.until("document.getElementById('code-said').textContent !== ''", "what the puck said")
+    said = page.run(CODE_SAYS)
+    assert (said["said"], said["typed"], said["code"], said["room"]) == (upload.NOT_LET_IN["wrong"], "", True, "true")
+    assert device.server.pairing.shown()["paired"] == 0
+    page.run(TYPE_CODE % '"1"')
+    assert page.run(CODE_SAYS)["said"] == "", "typing again takes what was said away"
+    page.run("document.getElementById('code-digits').value = ''")
+    # The right one, sent with Enter (the form's own way).
+    page.run(TYPE_CODE % json.dumps(device.server.pairing.shown()["code"]))
+    page.run("document.getElementById('code-asks').requestSubmit()")
+    page.until("filesIn === true && !document.getElementById('files').hidden && document.getElementById('documents').textContent.includes('boiler.txt')",
+               "the files, with what is on the device")
+    said = page.run(CODE_SAYS)
+    assert (said["code"], said["files"], said["typed"], said["room"]) == (False, True, "", "false")
+    assert device.server.pairing.shown()["paired"] == 1
+    assert code not in page.run("document.documentElement.innerHTML")
+
+
+def test_reports_ask_for_the_room_and_the_code_too_and_nothing_is_asked_of_the_summaries(page, device, upload, monkeypatch):
+    asked, as_it_is = [], upload._Handler.do_GET
+
+    def do_get(self):
+        if urlsplit(self.path).path.startswith("/digests"):
+            asked.append(self.path)
+        return as_it_is(self)
+
+    not_let_in_any_more(page, device)
+    monkeypatch.setattr(upload._Handler, "do_GET", do_get)
+    page.tap("#tab-reports")
+    page.until("location.hash === '#reports' && document.getElementById('code-of').textContent === 'Reports'", "Reports, asking for the code")
+    said = page.run(CODE_SAYS)
+    assert (said["code"], said["files"], said["reports"], said["tab"]) == (True, False, False, ["Reports"])
+    time.sleep(0.5)
+    assert asked == [], "her passcode, or nothing at all, opens no summary"
+    device.server.pairing.open()
+    page.tap("#code-room")
+    page.run(TYPE_CODE % json.dumps(device.server.pairing.shown()["code"]))
+    page.tap("#code-by")
+    page.until("filesIn === true && !document.getElementById('reports').hidden", "the reports")
+    assert page.run(CODE_SAYS)["code"] is False
+
+
+def test_the_code_is_not_asked_for_where_the_puck_is_not_reached(page, device):
+    """A puck that does not answer ends nothing, and what is typed is said not to be sent."""
+    not_let_in_any_more(page, device)
+    page.tap("#code-room")
+    page.run(TYPE_CODE % '"123456"')
+    page.network(offline=True)
+    page.tap("#code-by")
+    page.until("document.getElementById('code-said').textContent !== ''", "what the page said")
+    assert page.run(CODE_SAYS)["said"] == "Not sent: the puck is not reached."
+    page.network()
 
 
 def test_a_page_whose_stay_holds_stays_and_one_that_cannot_reach_the_puck_stays_too(asks_often, page, device, upload, monkeypatch):

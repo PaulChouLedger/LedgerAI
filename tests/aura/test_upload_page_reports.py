@@ -89,15 +89,21 @@ def test_how_often_the_page_asks_about_the_summaries(upload, page, reports):
     assert upload.DIGESTS_EVERY_MS == 5000
     assert "if (shown().reports && !document.hidden) sumsAgain = setTimeout(showSummaries, 5000);" in page
     assert reports.count("setTimeout(") == 1 and "setInterval" not in reports, "asked on from that one place"
-    assert "if (at.reports) showSummaries(); else clearTimeout(sumsAgain);" in reports
+    # Only in a browser that is let in to her documents: her passcode alone opens no summary.
+    assert "if (at.reports && filesIn === true) showSummaries(); else clearTimeout(sumsAgain);" in reports
+    assert "document.addEventListener('visibilitychange', () => { if (!document.hidden && filesIn === true) showSummaries(); });" in reports
     assert "__" not in page
 
 
-def test_the_two_views_are_chosen_at_the_top_and_the_files_are_as_they_were(page):
+def test_the_views_are_chosen_at_the_top_and_the_files_are_as_they_were(page):
+    """Chat first, which the page opens on (the user, 1 January). None is marked or shown in the markup: the
+    script does both once her passcode is given."""
     tabs = page.split('<nav class="tabs"')[1].split("</nav>")[0]
     assert re.findall(r'id="(tab-\w+)" aria-selected="(\w+)" aria-controls="(\w+)">(\w+)', tabs) == [
-        ("tab-files", "true", "files", "Files"), ("tab-reports", "false", "reports", "Reports"), ("tab-chat", "false", "chat", "Chat")]
-    assert '<main class="sheet" id="files">' in page and '<main class="reports" id="reports" hidden>' in page
+        ("tab-chat", "false", "chat", "Chat"), ("tab-files", "false", "files", "Files"), ("tab-reports", "false", "reports", "Reports")]
+    assert '<main class="sheet" id="files" hidden>' in page and '<main class="reports" id="reports" hidden>' in page
+    assert re.findall(r'<main class="[^"]+" id="([\w-]+)"( hidden)?>', page) == [
+        ("gate", " hidden"), ("code", " hidden"), ("files", " hidden"), ("reports", " hidden"), ("chat", " hidden")]
     assert page.index('id="files"') < page.index('id="who"') < page.index('id="reports"'), "the name is with the files"
     assert page.index("</nav>") < page.index("</header>"), "under AuraVision's name, in the page's top"
 
