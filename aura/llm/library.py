@@ -89,6 +89,9 @@ HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 # takeaway. With a lower share it is not so: indexes, chronologies and matrices quote the other documents,
 # and the sentences in ten or more of the 108 hold 124 of the 277 points those answers must have.
 COMMON_SHARE = 0.5
+# What names a section of a document by its title: the words before one of these.
+A_CLAUSE = re.compile(r"((?:[\w'-]+\s+){1,6}?)(?:clause|section|provision)s?\b", re.IGNORECASE)
+LITTLE_WORDS = frozenset("the a an this that of and or in on to for my your our first last next each every any".split())
 COMMON_LEAST = 5
 
 # What a document copies out of others is theirs and not its own (copied_from): another document that is
@@ -573,6 +576,44 @@ class Search:
         self._current()
         its = self._of.get(file, [])
         return self._documents.scored(question, its[:most] if first else its[-most:]) if its and most else []
+
+    def section_named(self, said: str, files: list) -> Optional[tuple]:
+        """The section `said` names by words of its title before "clause", "section" or "provision" ("the
+        intellectual property clause" names "Intellectual Property Rights"): (file, heading). The most
+        words win; of those alike, the one of the file that comes first in `files`. None when it names none."""
+        self._current()
+        best = None
+        for named in A_CLAUSE.finditer(said):
+            words = re.findall(r"\w+", named.group(1).lower())
+            for file, heading in self._under:
+                title = re.findall(r"\w+", heading.lower())
+                many = next((many for many in range(min(len(words), len(title)), 0, -1)
+                             if any(title[at:at + many] == words[-many:] for at in range(len(title) - many + 1))), 0)
+                if not many or words[-many:] and all(word in LITTLE_WORDS for word in words[-many:]):
+                    continue
+                rank = (many, -files.index(file) if file in files else -len(files), many / len(title))
+                if best is None or rank > best[0]:
+                    best = (rank, (file, heading))
+        return best[1] if best else None
+
+    def all_under(self, file: str, heading: str, question: str) -> list[Found]:
+        """Every passage under `heading` of the document `file`, in the document's order, each with how
+        close it is to `question`."""
+        self._current()
+        its = self._under.get((file, heading), [])
+        return self._documents.scored(question, its) if its else []
+
+    def said_before(self, sentence: str, before: list, as_close: float, close: float, share: float) -> bool:
+        """Whether `sentence` says again what one of `before` says: it is `as_close` to it or closer for the
+        embedding model, or `close` with this `share` of its words that say something in it."""
+        vectors = np.asarray(self._documents.embed([sentence, *before]))
+        vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-9)
+
+        def words(text: str) -> set:
+            return {word for word in re.findall(r"\w+", text.lower()) if len(word) > 3}
+        its = words(sentence)
+        return any(score >= as_close or score >= close and its and len(its & words(one)) >= share * len(its)
+                   for score, one in zip(vectors[1:] @ vectors[0], before))
 
     def how_many_of(self, file: str) -> int:
         """How many passages the document `file` is in."""

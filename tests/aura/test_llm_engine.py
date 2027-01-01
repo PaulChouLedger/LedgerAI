@@ -119,6 +119,18 @@ class Search:
         self.common = set()
         # what a document copies out of others (`in_its_own_words`): nothing, unless a test says
         self.own_words = None
+        # the sections (`section_named`, `all_under`): (file, heading) -> [Found]; named by the heading's own
+        # words in what is asked. None, unless a test says
+        self.sections = {}
+
+    def section_named(self, said, files):
+        return next((one for one in self.sections if one[1].lower() in said.lower()), None)
+
+    def said_before(self, sentence, before, *_limits):
+        return sentence in before
+
+    def all_under(self, file, heading, question):
+        return list(self.sections.get((file, heading), ()))
 
     def is_common(self, sentence):
         from llm.library import said_as
@@ -2578,6 +2590,99 @@ def test_what_the_one_document_copies_out_of_others_is_left_out_and_she_is_told_
     # ... asked for one thing of it, what it copies is given as ever
     list(engine.reply("How much was paid on the Payment Ledger?", []))
     assert len(asked) == 1
+
+
+def test_asked_about_a_section_she_is_given_all_of_it_alone_and_again_when_asked_what_else_there_is(rule, capsys):
+    """The test puck, 31 December: of a contract's section of six clauses she had one sentence, and invoices."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    section = [of_a_document(f"Clause {n} of the terms.", "Contract.docx", 0.5) for n in range(6)]
+    engine._search.sections = {("Contract.docx", "Payment Terms"): section}
+    first = "What do you think of the payment terms clause?"
+    list(engine.reply(first, []))
+    assert engine.gave == section
+    turn = [{"role": "user", "content": first}, {"role": "assistant", "content": "Clause 1 is harsh."}]
+    list(engine.reply("Anything else I should add?", list(turn)))
+    assert engine.gave == section
+    assert rule.ONLY_WHAT_IS_NEW in last_of(engine._llm.asked[-1][0])
+    assert capsys.readouterr().out.count("It is about one section of a document") == 2
+    turn += [{"role": "user", "content": "What is on the ledger?"}, {"role": "assistant", "content": "Payments."}]
+    list(engine.reply("What is on the ledger?", list(turn[:2])))
+    list(engine.reply("Anything else?", list(turn)))
+    assert engine.gave != section, "another question came between"
+
+
+def test_a_section_that_is_too_long_is_searched_as_any_question(rule):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    section = [of_a_document(f"Clause {n}.", "Contract.docx", 0.5) for n in range(rule.SECTION_UP_TO + 1)]
+    engine._search.sections = {("Contract.docx", "Payment Terms"): section}
+    list(engine.reply("What do you think of the payment terms clause?", []))
+    assert engine.gave and not set(map(id, engine.gave)) & set(map(id, section))
+
+
+A_TURN = [{"role": "user", "content": "What do you think of the payment ledger?"},
+          {"role": "assistant", "content": "It counts one payment twice."}]
+
+
+@pytest.mark.parametrize("said, before, told", [
+    ("Okay, thank you. I'll pass it on. Anything else I should add?", A_TURN, True),    # the test puck, 31 December
+    ("Anything else?", A_TURN, True),
+    ("Yes, tell me more.", A_TURN, True),
+    ("Anything else I should know about the ledger?", [], False),       # she has said nothing yet
+    ("How much was paid on the ledger?", A_TURN, False),
+    ("Is it more than the agreement finances?", A_TURN, False),
+])
+def test_asked_for_anything_else_she_is_told_to_say_only_what_is_new_or_that_there_is_nothing(rule, capsys, said, before, told):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    list(engine.reply(said, list(before)))
+    asked = " ".join(last_of(messages) for messages, _settings in engine._llm.asked)
+    assert (rule.ONLY_WHAT_IS_NEW in asked) == told
+    assert ("She was told to say only what she has not said yet" in capsys.readouterr().out) == told
+    assert rule.NOTHING_ELSE in rule.ONLY_WHAT_IS_NEW
+
+
+@pytest.mark.parametrize("writes, says", [
+    (["It counts one payment twice. ", "It is also unsigned."], ["There's nothing else to add."]),
+    (["It is also unsigned. ", "It counts one payment twice."], ["It is also unsigned."]),
+    (["There is nothing else to add."], ["There's nothing else to add."]),
+    (["It is also unsigned. ", "There is nothing else to add."], ["It is also unsigned."]),
+])
+def test_what_she_has_said_is_not_said_again_and_with_nothing_new_she_says_so(rule, writes, says):
+    """The test puck, 31 December: asked "Anything else?" three times, she said two sentences word for word three times."""
+    engine = engine_with(rule, Model(writes), a_ledger_and_others())
+    assert list(engine.reply("Anything else?", list(A_TURN))) == says
+    assert not rule.gpu_lock.locked()
+
+
+def test_a_sentence_she_has_begun_is_said_to_its_end(rule, monkeypatch):
+    """The test puck, 31 December: the second part of a long sentence had been said before, and she stopped at its comma."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    monkeypatch.setattr(engine, "_writes", lambda *_a, **_k: (one for one in [
+        "It is also unsigned by either of the two,", "It counts one payment twice.", "It counts one payment twice."]))
+    assert list(engine.reply("Anything else?", list(A_TURN))) == [
+        "It is also unsigned by either of the two,", "It counts one payment twice."]
+
+
+def test_asked_again_after_nothing_else_she_says_it_at_once(rule):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    turns = A_TURN + [{"role": "user", "content": "Anything else?"}, {"role": "assistant", "content": rule.NOTHING_ELSE}]
+    assert list(engine.reply("What else?", turns)) == [rule.NOTHING_ELSE] and not engine._llm.asked
+    list(engine.reply("What else does the financing agreement say?", list(turns)))
+    assert engine._llm.asked, "that asks for something of its own"
+
+
+@pytest.mark.parametrize("said", ["What else does the ledger say?", "Is there anything more on the ledger?", "Is there anything else on it?",
+                                  "What else is in the ledger?"])
+def test_asked_what_else_a_thing_says_she_is_told_to_look_for_it(rule, said):
+    """The test puck, 31 December: of an invoice's due date alone she had told, and said there was nothing else on it."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    list(engine.reply(said, list(A_TURN)))
+    asked = last_of(engine._llm.asked[-1][0])
+    assert rule.WHAT_ELSE_IT_SAYS in asked and rule.ONLY_WHAT_IS_NEW not in asked
+
+
+def test_a_question_that_asks_for_something_may_be_answered_as_before(rule):
+    engine = engine_with(rule, Model(["It counts one payment twice."]), a_ledger_and_others())
+    assert list(engine.reply("What is wrong with the ledger?", list(A_TURN))) == ["It counts one payment twice."]
 
 
 @pytest.mark.parametrize("said, told", [

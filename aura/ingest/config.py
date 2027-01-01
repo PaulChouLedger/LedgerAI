@@ -35,6 +35,8 @@ STAGES = (
 # Appended to the parse version only for Excel files. Changing the sheet reader
 # must not send unrelated scans through OCR again.
 SHEET_LAYOUT = "1"
+# ... and for Word files, when the way their headings are told changes (parse/word.py).
+WORD_LAYOUT = "1"
 
 # The stage after which a file can be asked about.
 FOUND_FROM = "embed"

@@ -1379,3 +1379,26 @@ def test_a_page_that_is_one_photograph_is_given_at_the_photograph_s_own_size(tmp
         native = picture[0].get_image_info()[0]
         given = pymupdf.Pixmap(pictures._png_of(picture[0]))
     assert (given.width, given.height) == (native["width"], native["height"])
+
+
+def test_a_numbered_section_of_a_contract_is_read_under_its_title(tmp_path):
+    """A contract's sections are items of a list whose title is underlined or bold, not a heading's style
+    (the test puck, 31 December): read so, the whole of a section can be found by its title."""
+    import docx
+    document = docx.Document()
+
+    def item(title, rest="", marked=True):
+        paragraph = document.add_paragraph(style="List Number")
+        paragraph.add_run(title).underline = marked
+        paragraph.add_run(rest)
+    item("Term", ". It runs for a year.")
+    item("Intellectual Property Rights.")
+    item("All the work is the company's.", marked=False)
+    item("The licence is irrevocable.", marked=False)
+    item("Termination", ". Either may end it.")
+    document.save(tmp_path / "contract.docx")
+    assert [(one.heading, one.text) for one in parse.read(tmp_path / "contract.docx").blocks] == [
+        ("Term", "Term. It runs for a year."),
+        ("Intellectual Property Rights", "All the work is the company's."),
+        ("Intellectual Property Rights", "The licence is irrevocable."),
+        ("Termination", "Termination. Either may end it.")]

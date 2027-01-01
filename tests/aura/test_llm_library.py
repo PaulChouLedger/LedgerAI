@@ -900,6 +900,29 @@ def test_the_reset_erases_the_conversations_that_were_put_away(data, ingest):
 
 # --- How it is built --------------------------------------------------------------------------
 
+CONTRACT = ("Confidentiality\n\nEach party keeps what it learns to itself.\n\nIntellectual Property Rights\n\n"
+            "All the work is the property of the company.\n\nThe licence is irrevocable.\n\nTermination\n\nEither may end it.\n")
+
+
+@pytest.mark.parametrize("said, heading", [
+    ("What are your thoughts on the contract, especially the intellectual property clause?", "Intellectual Property Rights"),
+    ("What does the confidentiality section say?", "Confidentiality"),
+    ("Read me the termination provision.", "Termination"),
+    ("What does the last clause say?", None),
+    ("What does the payment clause say?", None),
+    ("Who owns the intellectual property?", None),      # no section is named: searched as before
+])
+def test_a_section_is_named_by_words_of_its_title(data, ingest, said, heading):
+    put(data, "contract.txt", CONTRACT)
+    ingest.sync()
+    search = search_of(data)
+    named = search.section_named(said, ["contract.txt"])
+    assert named == (("contract.txt", heading) if heading else None)
+    if heading == "Intellectual Property Rights":
+        text = "\n".join(one.text for one in search.all_under(*named, said))
+        assert "property of the company" in text and "irrevocable" in text and "Either may" not in text
+
+
 def test_it_has_every_call_the_engine_makes_on_the_search():
     """The engine's tests stand in for the search by these names (tests/aura/test_llm_engine.py)."""
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
@@ -907,7 +930,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "having", "days_of",
                       "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common",
-                      "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
+                      "section_named", "all_under", "said_before", "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

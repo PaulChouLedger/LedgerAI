@@ -120,6 +120,8 @@ def plan(db: Store, stages: tuple = config.STAGES) -> None:
             for stage, version in stages:
                 if stage == "parse" and config.SHEET_LAYOUT and document.name.lower().endswith(".xlsx"):
                     version += ":sheet:" + config.SHEET_LAYOUT
+                if stage == "parse" and config.WORD_LAYOUT and document.name.lower().endswith(".docx"):
+                    version += ":word:" + config.WORD_LAYOUT
                 if again or stage not in noted or noted[stage].version != version:
                     store.jobs.put(db, Job(document.id, stage, version, WAITING, 0))
                     again, anew = True, anew or found
