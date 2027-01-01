@@ -91,6 +91,17 @@ HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
 COMMON_SHARE = 0.5
 COMMON_LEAST = 5
 
+# What a document copies out of others is theirs and not its own (copied_from): another document that is
+# shorter, whose sentences (without the common ones) stand in it to at least COPIED_SHARE, at least
+# COPIED_LEAST of them, and which it names by the number or the words of its file's name. In the case file of
+# 31 December 31 of the 108 do it, a set of interrogatories with 235 of its 239 sentences copied; asked what
+# such a one is about, she said what the copied records say as what it says itself. A draft beside the
+# final letter copies too and names nothing, so it is not one. Where fewer than OWN_LEAST sentences are its
+# own, all of it is given as it was.
+COPIED_SHARE = 0.3
+COPIED_LEAST = 2
+OWN_LEAST = 3
+
 # The vectors of the passages written about the documents (llm/about.py), kept in the data folder beside
 # what the ingest makes (a reset erases it with that), by a digest of the model's name and of the text: what
 # the documents are is written again at every start of the app, and each of its passages had been given to
@@ -158,6 +169,7 @@ class Search:
         self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
         self._maps: dict = {}                       # file -> its map, where it has one that is written
         self._common: frozenset = frozenset()       # the sentences that stand in many of the documents (is_common)
+        self._copied: dict = {}                     # file -> (what of it is copied, from how many), for those asked for
         self._kept: Optional[dict] = None           # digest -> vector, as ABOUT_VECTORS has them (None: not read yet)
 
     def _current(self) -> int:
@@ -175,6 +187,7 @@ class Search:
                     hyphened.setdefault(one, {}).setdefault(passage.file, passage)
             self._hyphened = hyphened
             self._common = common_sentences(self._of)
+            self._copied = {}
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
             texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
@@ -208,6 +221,38 @@ class Search:
         """Whether `sentence` stands in many of the documents (COMMON_SHARE)."""
         self._current()
         return said_as(sentence) in self._common
+
+    def copied_in(self, file: str) -> tuple:
+        """What the document `file` copies out of others (copied_from): its sentences as said_as has
+        them, and how many documents they are of. Worked out when it is first asked for."""
+        self._current()
+        if file not in self._copied:
+            self._copied[file] = copied_from(file, self._of, self._common)
+        return self._copied[file]
+
+    def in_its_own_words(self, files: list, question: str, found: list[Found]) -> tuple:
+        """`found`, passages of the one document that `files` are, without those that have nothing of its
+        own, and as many others that have, closest to `question` first, as went; with the sentences in
+        them that are copied, and how many documents they are of. As it was, with nothing copied, for a
+        document that copies none, or that has next to nothing of its own (OWN_LEAST)."""
+        copied, of = frozenset(), 0
+        for file in files:
+            its, many = self.copied_in(file)
+            copied, of = copied | its, max(of, many)
+        if not copied:
+            return found, frozenset(), 0
+        not_own = copied | self._common
+        own = {passage.id: {said_as(one.text) for one in where.sentences(passage)} - not_own
+               for file in files for passage in self._of.get(file, ())}
+        if len(set().union(*own.values())) < OWN_LEAST:
+            return found, frozenset(), 0
+        kept = [passage for passage in found if own.get(passage.id)]
+        there = {passage.id for passage in kept}
+        others = [passage for file in files for passage in self._of.get(file, ()) if own[passage.id] and passage.id not in there]
+        if others and len(kept) < len(found):
+            others = sorted(self._documents.scored(question, others), key=lambda one: -one.score)
+            kept += others[:len(found) - len(kept)]
+        return kept, copied, of
 
     def ready(self) -> int:
         """Read the documents as they are now and run the embedding model once, and say how many
@@ -591,3 +636,55 @@ def common_sentences(of: dict) -> frozenset:
         for sentence in {said_as(one.text) for passage in passages for one in where.sentences(passage)}:
             count[sentence] = count.get(sentence, 0) + 1
     return frozenset(sentence for sentence, files in count.items() if files >= least)
+
+
+def names_it(file: str, text: str) -> bool:
+    """Whether `text`, in small letters, names the document `file`: by what has a figure in its file's name
+    ("doc012" of "DOC012_Contract.pdf"), or, where nothing has, by all of that name's words."""
+    words = re.split(r"[_\s]+", re.sub(r"\.[^./]*$", "", file.rsplit("/", 1)[-1]).lower())
+    numbers = [word for word in words if len(word) > 3 and re.search(r"\d", word)]
+    if not numbers and len(words) < 2:
+        return False
+    return any(re.search(rf"(?<!\w){re.escape(one)}(?!\w)", text) for one in numbers or [" ".join(words)])
+
+
+# What a sentence may begin with in one document and not where it is copied: "Section 2.", "3.", "4)".
+ITS_NUMBER = re.compile(r"^((section|article|clause|paragraph|item|no\.?)\s+)?\d+[.):]\s+")
+# So many sentences that lead into a copied record, from the one that names it, go with it.
+LEADS_IN = 5
+
+
+def copied_from(file: str, of: dict, common: frozenset) -> tuple:
+    """The sentences of the document `file` that are copied out of others in `of` (file -> its passages),
+    as said_as has them, and out of how many others (COPIED_SHARE). What leads into a copied record goes
+    with it: from the sentence that names it to its first, LEADS_IN at the most."""
+    def bare(said: str) -> str:
+        return ITS_NUMBER.sub("", said)
+
+    def stem(name: str) -> str:             # (a ledger as a PDF and as a workbook is one document)
+        return re.sub(r"\.[^./]*$", "", name)
+
+    def said_by(passages: list) -> set:
+        every = [said_as(one.text) for passage in passages for one in where.sentences(passage)]
+        return {bare(one) for one in every if one not in common and len(one.split()) > 3}
+
+    its = [said_as(one.text) for passage in of.get(file, ()) for one in where.sentences(passage)]
+    own, text = said_by(of.get(file, ())), " ".join(passage.text for passage in of.get(file, ())).lower()
+    from_others: set = set()
+    others: list = []
+    for name, passages in of.items():
+        if stem(name) == stem(file) or not names_it(name, text):
+            continue
+        theirs = said_by(passages)
+        both = theirs & own
+        if len(both) >= max(COPIED_LEAST, COPIED_SHARE * len(theirs)) and len(theirs) < len(own):
+            from_others |= both
+            others.append(name)
+    copied = {one for one in its if bare(one) in from_others}
+    for at, one in enumerate(its):
+        if one in copied and at and its[at - 1] not in copied:
+            before = its[max(0, at - LEADS_IN):at]
+            naming = [n for n, other in enumerate(before) if any(names_it(name, other) for name in others)]
+            if naming:
+                copied |= set(before[naming[0]:])
+    return frozenset(copied), len({stem(name) for name in others})

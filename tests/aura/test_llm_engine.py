@@ -117,10 +117,15 @@ class Search:
         self.put, self.embedded, self.earlier, self.last, self.then, self.asked_back, self.forgotten = [], 0, [], [], [], [], []
         # the sentences that stand in many of the documents (`is_common`): none, unless a test says
         self.common = set()
+        # what a document copies out of others (`in_its_own_words`): nothing, unless a test says
+        self.own_words = None
 
     def is_common(self, sentence):
         from llm.library import said_as
         return said_as(sentence) in self.common
+
+    def in_its_own_words(self, files, question, found):
+        return self.own_words(files, found) if self.own_words else (found, frozenset(), 0)
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -2553,6 +2558,26 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
                   "Say only what this document says", "a request, a claim or a question in it as", "Five short sentences"):
         assert words in rule.WHAT_IT_SAYS
     assert "[llm_engine] Given the passages of 2 file(s) alone (2), and told what to say of the document" in capsys.readouterr().out
+
+
+def test_what_the_one_document_copies_out_of_others_is_left_out_and_she_is_told_so(rule, capsys):
+    ledger = a_ledger_and_others()
+    engine = engine_with(rule, Model(), ledger)
+    asked = []
+
+    def own_words(files, found):
+        asked.append((files, [passage.file for passage in found]))
+        return found[:1], frozenset({"it shows 9,850 in payments."}), 3
+    engine._search.own_words = own_words
+    list(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert asked == [(["Payment Ledger.pdf", "Payment Ledger.xlsx"], ["Payment Ledger.pdf", "Payment Ledger.xlsx"])]
+    assert "9,850" not in said and "appears twice" not in said and NOTICE in said
+    assert said.index(rule.SETS_OUT.format(count=3)) < said.index(rule.WHAT_IT_SAYS)
+    assert "What it copies out of 3 other document(s) is left out: 1 passage(s)" in capsys.readouterr().out
+    # ... asked for one thing of it, what it copies is given as ever
+    list(engine.reply("How much was paid on the Payment Ledger?", []))
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize("said, told", [

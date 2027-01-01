@@ -25,7 +25,7 @@ from llm.said import ends_the_conversation
 from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
 from llm.told import is_on as keeps_what_is_said
 from ingest.api import Exchange, Thread, rests_on, where
-from llm.library import Found, Search
+from llm.library import Found, Search, said_as
 from llm import about, chats, sums
 
 # The model: Qwen3.5-9B (unsloth's file), the one the app loads and the one
@@ -1125,6 +1125,9 @@ WHAT_IT_SAYS = ("[I am asking what this one document is and what it says. First 
                 "notices that any such document has: that it is an example or a simulation, and general warnings about proof. Say only "
                 "what this document says, not what other documents say, and say a request, a claim or a question in it as a request, a "
                 "claim or a question, not as a fact. Five short sentences at the most, and nothing twice.]")
+# ... and when it copies out the words of others (Search.in_its_own_words), those are not given, and she is told so.
+SETS_OUT = ("[It also copies out the words of {count} of my other documents. They are left out here, and are not what this "
+            "document says: say at the most, in a few words, that it sets out other records.]")
 
 RECORD_BY_RECORD = ("[I am asking what my records establish. First the answer in a few words. Then what each record that "
                     "bears on it says, one short sentence each: name it by what it is, such as the agreement, the ledger or "
@@ -2835,7 +2838,13 @@ class LLMEngine:
             found = [passage for passage in found if passage.file in its]
             of_documents = [passage for passage in of_documents if passage.file in its]
             print(f"[llm_engine] Given the passages of {len(its)} file(s) alone ({len(found)}), and told what to say of the document")
-        common = self._search.is_common if its else None
+        copied, copied_of = frozenset(), 0
+        if its and SETS_OUT is not None:
+            found, copied, copied_of = self._search.in_its_own_words(its, prompt, found)
+            if copied:
+                of_documents = list(found)
+                print(f"[llm_engine] What it copies out of {copied_of} other document(s) is left out: {len(found)} passage(s) have words of its own")
+        common = (lambda sentence: self._search.is_common(sentence) or said_as(sentence) in copied) if its else None
         broad = START_BROAD if START_BROAD is not None and not its and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
         if broad:
             print("[llm_engine] She was told to start broad")
@@ -2844,7 +2853,7 @@ class LLMEngine:
                                          and len({passage.file for passage in of_documents}) > 1
                                          and asks_what_they_establish(prompt, self._search.files())) else ""
         if its:
-            by_record = WHAT_IT_SAYS
+            by_record = (SETS_OUT.format(count=copied_of) + "\n\n" if copied else "") + WHAT_IT_SAYS
         elif by_record:
             print("[llm_engine] She was told to take them record by record")
         # ... or, asked yes or no of what several of them bear on, what points the other way and what would settle it

@@ -906,7 +906,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "having", "days_of",
-                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written",
+                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common",
                       "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
@@ -945,3 +945,72 @@ def test_a_sentence_that_half_the_documents_have_is_common_and_one_a_few_quote_i
     assert common == {"an allegation is not a finding."}
     assert library.common_sentences(dict(list(of.items())[:4])) == frozenset(), "fewer than COMMON_LEAST documents"
     assert library.said_as("  An allegation   is not a finding...") == "an allegation is not a finding"
+
+
+# --- What a document copies out of others ------------------------------------------------------
+
+def a_paper(file, *sentences, first_id=1, a_passage=3):
+    """The passages of `file`, `a_passage` sentences in each, that say where each sentence stands."""
+    made = []
+    for start in range(0, len(sentences), a_passage):
+        its, parts, at = sentences[start:start + a_passage], [], 0
+        for number, sentence in enumerate(its, 1):
+            parts.append((at, 1, start + 1, number))
+            at += len(sentence) + 1
+        made.append(Found(file, "", " ".join(its), 0.5, parts=tuple(parts), id=first_id + start))
+    return made
+
+
+LEASE = ("Section 1. The lease of the workshop runs for five years.", "Section 2. The rent is due on the first of the month.",
+         "The tenant keeps the roof in repair.")
+ANSWERS = ("The tenant admits that it paid late in March.", "The tenant denies that any notice was sent.",
+           "The tenant asks for the ledger of the year.")
+QUOTED = ("The records are set out here.", "This paper sets out DOC012, a lease.", "The sentences below are its own.",
+          "The lease of the workshop runs for five years.", "The rent is due on the first of the month.",
+          "The tenant keeps the roof in repair.")
+
+
+def test_what_a_document_copies_out_of_another_it_names_is_not_its_own():
+    """The 31st of December: asked what a set of answers was about, she said the limits of the
+    contracts copied into it as what the answers say."""
+    of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE), "DOC056_Answers.pdf": a_paper("DOC056_Answers.pdf", *ANSWERS, *QUOTED)}
+    copied, count = library.copied_from("DOC056_Answers.pdf", of, frozenset())
+    assert count == 1
+    assert copied == {library.said_as(one) for one in QUOTED[1:]}, "and what leads into it, from where it is named"
+    assert library.copied_from("DOC012_Lease.pdf", of, frozenset()) == (frozenset(), 0), "the lease's words are its own"
+
+
+def test_a_draft_and_the_same_paper_in_another_format_are_not_copied_from():
+    letter = ("We end the lease in May.", "The keys are with the porter.", "Please return the deposit.")
+    of = {"draft letter.txt": a_paper("draft letter.txt", *letter),
+          "final letter.txt": a_paper("final letter.txt", *letter, "We thank you for the years.")}
+    assert library.copied_from("final letter.txt", of, frozenset()) == (frozenset(), 0), "it does not name the draft"
+    of = {"DOC033_Ledger.xlsx": a_paper("DOC033_Ledger.xlsx", *LEASE),
+          "DOC033_Ledger.pdf": a_paper("DOC033_Ledger.pdf", *LEASE, "This is the ledger DOC033 as printed.")}
+    assert library.copied_from("DOC033_Ledger.pdf", of, frozenset()) == (frozenset(), 0)
+
+
+def a_search_of(data, of):
+    search = Search(data, Words())
+    search._current = lambda: 0
+    search._of = of
+    search._documents.scored = lambda question, passages: list(passages)
+    return search
+
+
+def test_a_document_is_given_in_its_own_words_and_others_of_its_own_take_the_place_of_the_copied(data):
+    paper = a_paper("DOC056_Answers.pdf", *ANSWERS, *QUOTED, "The tenant signs this on the ninth.", "It is sent by post.", "Nobody else signs.")
+    of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE, first_id=101), "DOC056_Answers.pdf": paper}
+    search = a_search_of(data, of)
+    found, copied, count = search.in_its_own_words(["DOC056_Answers.pdf"], "What is it about?", [paper[2], paper[0]])
+    assert paper[2] not in found and found[0] == paper[0] and len(found) == 2, "the copied passage went, another came"
+    assert count == 1 and library.said_as(LEASE[2]) in copied
+    # ... and a document that copies nothing is given as it was found
+    lease = of["DOC012_Lease.pdf"]
+    assert search.in_its_own_words(["DOC012_Lease.pdf"], "What is it about?", lease) == (lease, frozenset(), 0)
+
+
+def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):
+    paper = a_paper("DOC056_Bundle.pdf", *QUOTED[1:], "End of bundle.")
+    of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE, first_id=101), "DOC056_Bundle.pdf": paper}
+    assert a_search_of(data, of).in_its_own_words(["DOC056_Bundle.pdf"], "What is it about?", paper) == (paper, frozenset(), 0)
