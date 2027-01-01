@@ -70,3 +70,25 @@ def ends_the_conversation(text: str) -> bool:
     if re.search(r"\w", left):
         return False            # something else was said
     return bool(strong or (no and thanks))
+
+
+# One thing asked for outright, which is answered in a sentence: the time, the year, the day, the capital of
+# France. It has no phrase before its answer when it is given nothing of the documents (llm/client.py; the user,
+# 31 December: "One moment." was said before the year, for longer than the year took). Short, one question,
+# and nothing to think about: not why, not how something is done, not what he should do.
+SIMPLE_AT_MOST = 10         # words
+_LEADS_IN = r"(?:\W*\b(?:and|so|okay|ok|well|hey|aura|now|then|great|good|right|alright|thanks|thank you|please|um|uh)\b\W*)*"
+_ONE_THING = re.compile(
+    rf"^\W*{_LEADS_IN}(?:(?:can|could|will|would) you (?:please )?tell me |(?:please )?tell me |do you know )?"
+    r"(?:what(?:'s|s)?|who(?:'s|s|m|se)?|when(?:'s|s)?|where(?:'s|s)?|which|how (?:much|many|old|far|tall|long|big|high|deep|fast|hot|cold|late)"
+    r"|is|are|was|were|does|did|has|have)\b", re.IGNORECASE)
+_TO_THINK_ABOUT = re.compile(
+    r"\b(why|how (?:do|does|did|can|could|should|would|come|about)|should|would|could i|can i|think|thoughts?|opinion|idea|ideas|plan|plans|advice"
+    r"|advise|suggest\w*|recommend\w*|best|better|worse|difference|compare\w*|explain|describe|summar\w+|mean|means|about|else|more|if)\b", re.IGNORECASE)
+
+
+def asks_one_simple_thing(said: str) -> bool:
+    """Whether `said` asks outright for one thing that is answered in a sentence ("What year is it?")."""
+    asked = _ONE_THING.match(said)
+    return bool(asked and said.count("?") <= 1 and len(said.split()) <= SIMPLE_AT_MOST
+                and not _TO_THINK_ABOUT.search(re.sub(r"^.*?\b(can|could|will|would) you (please )?tell me\b", "", said, flags=re.IGNORECASE)))

@@ -530,6 +530,35 @@ def test_what_ends_the_conversation_has_no_phrase_and_a_follow_up_has(llm, said,
     assert [values["text"] for event, values in llm.events if event == "llm.sentence"] == ["You're welcome.", "Goodbye."]
 
 
+@pytest.mark.parametrize("said, simple", [
+    ("What year is it?", True), ("What day is it today?", True), ("And what time is it?", True),      # the test puck, 31 December
+    ("Okay. What's the date?", True), ("Can you tell me what time it is?", True), ("Who wrote Hamlet?", True),
+    ("How far is the moon?", True), ("Is Sunday the third?", True),
+    ("Why is that?", False), ("And of Spain?", False), ("How do I bake bread?", False), ("What should I cook tonight?", False),
+    ("What do you think of it?", False), ("What's the difference between a lake and a pond?", False),
+    ("What is the plan for tomorrow?", False), ("What time is it? And what day?", False), ("I'm tired.", False),
+    ("What is the name of the long river that runs through the middle of Paris?", False),
+])
+def test_one_simple_thing_asked_outright_has_no_phrase_and_what_is_to_be_thought_about_has(llm, said, simple):
+    """The user, 31 December: "simple direct questions should not trigger filler phrases"; "One moment." was said
+    before the year, and "Let me think." before the day."""
+    llm.replies("What is the capital of France?", ["Paris."])
+    llm.client.stream_chat("What is the capital of France?")
+    llm.events.clear()
+    llm.replies(said, ["It is."])
+    llm.client.stream_chat(said)
+    assert ("llm.filler" not in llm.names()) == simple
+
+
+def test_one_simple_thing_that_is_given_passages_keeps_its_phrase_of_looking(llm):
+    llm.replies("Hello there.", ["Hello."])
+    llm.client.stream_chat("Hello there.")
+    llm.replies("Who signed the lease?", ["Mara Voss."])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    llm.client.stream_chat("Who signed the lease?")
+    assert [question for question, _ in llm.filler.asked] == ["Who signed the lease?"]
+
+
 def test_what_ends_the_conversation_has_no_phrase_while_a_look_for_memory_has_the_model(llm):
     llm.client.keeper._working.acquire()
     try:
@@ -562,7 +591,7 @@ def test_a_reply_that_is_given_passages_after_it_was_given_none_has_one_phrase(l
     llm.client.stream_chat("Hello there.")
     llm.events.clear()
     llm.engine.reply = given_none_then_passages
-    llm.client.stream_chat("Who signed it?")
+    llm.client.stream_chat("Why was it signed?")
     assert [values["text"] for event, values in llm.events if event == "llm.filler"] == ["One moment."]
     assert llm.filler.asked == [] and llm.client.gave_passages is True
 
