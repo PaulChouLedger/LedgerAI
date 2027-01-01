@@ -467,8 +467,9 @@ Item {
             // thicker and brighter and back once in two seconds, from her first second to her last: it goes
             // round only as each model is loaded, and one that takes minutes left a still arc over still
             // words, which is a page that has stopped (the user's word, 16 December). While the face says
-            // that she reads documents through it is as far round as she has read, and breathes too, a
-            // little: it goes on only as each part is read, a quarter of a minute. In a finger's grip it
+            // that she reads documents through it is as far round as she has read, at one thickness, and its
+            // glow breathes: it goes on only as each part is read, a quarter of a minute. A bar that swelled
+            // and thinned looked warped (the user, 31 December: "distorted given pulsating bezel"). In a finger's grip it
             // is a little thicker and brighter, whatever she is doing: it has been taken hold of.
             Halo {
                 objectName: "ring"
@@ -477,7 +478,7 @@ Item {
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
-                                        + 5 * face.starting * face.pulse + face.reads * (3 + 4 * face.pulse)
+                                        + 5 * face.starting * face.pulse + face.reads * 5
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.25 * face.starting * face.pulse
