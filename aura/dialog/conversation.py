@@ -54,7 +54,17 @@ when it has been said to its end; the lines and the store's reading are
 boot/summary.py's, which aura.py hands her (`greets_with_the_summary`):
 dialog does not reach into boot. The reading's line comes first.
 
+**A line typed on the dashboard is the same conversation** (the user, 31
+December: "if typed, reponse should be text only in the dashboard. puck
+only reponsds when spoken to"): it goes to the same model with the same
+turns before it, and is refused where something said to her is not
+answered. Nothing is spoken for it, she does not listen after it, and it is
+nobody at the device: it does not keep her awake. **It is no command**:
+"go to sleep" typed is answered by the model. What it asks her to forget is
+forgotten, because the model would say that it was.
+
     listens: "transcript.ready"  text=str
+             "chat.typed"        id=int, text=str    a line typed on the dashboard (device/upload.py)
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
              "sleep.wake"        the screen was tapped while she slept
@@ -74,7 +84,8 @@ dialog does not reach into boot. The reading's line comes first.
                                  she answers what is said to her, as at any start
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
              or that she is in the middle of something (BEGINS, ENDS)
-    emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
+    emits:   "chat.refused"      id=int, why=str     the typed line is not answered, in words the page shows
+             "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
              "sleep.begin"       she was told to sleep, or was left alone: the screen goes dark
              "sleep.wake"        the wake phrase was heard while she slept
              "mute.toggled"      muted=False     she was woken with the microphone muted: it is on again
@@ -118,15 +129,21 @@ SOMEBODY_IS_THERE = ("listener.wake", "screen.touched", "sleep.wake", "llm.start
 # She does not fall asleep in the middle of one of these, however long it
 # lasts, nor while she speaks: what begins each, and what ends it.
 # (A restart is counted as a shutdown is, by dialog/shutdown.py, and called off by the same tap.)
-BEGINS = {"llm.started": "an answer", "shutdown.begin": "a shutdown", "restart.begin": "a shutdown",
+BEGINS = {"llm.started": "an answer", "chat.started": "a typed answer", "shutdown.begin": "a shutdown", "restart.begin": "a shutdown",
           "report.arm": "a report"}
-ENDS = {"llm.finished": "an answer", "shutdown.called_off": "a shutdown",
+ENDS = {"llm.finished": "an answer", "chat.finished": "a typed answer", "shutdown.called_off": "a shutdown",
         "report.heard": "a report", "report.missed": "a report", "report.cancel": "a report"}
 
 # What begins here is not an answer, and what she says from then on is not
 # replied to without the wake phrase (a shutdown's lines, a restart's, the
 # report page's): an answer that was being said when it began is not either.
 NOT_REPLIED_TO = ("shutdown.begin", "restart.begin", "report.arm")
+
+# What the dashboard shows for a typed line she does not answer now.
+TYPED_LOCKED = "Aura is locked. Open her at the device first."
+TYPED_IN_SETUP = "Finish the setup at the device first."
+TYPED_ASLEEP = "Aura is asleep. Wake her at the device first."
+TYPED_READING = "She is reading your documents. Send it when she has finished."
 
 GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
 # What she says when she is woken, by the wake phrase or by a tap: short,
@@ -261,6 +278,7 @@ class Conversation:
         bus.on("lock.opened", self._on_opened)
         bus.on("mute.toggled", self._on_mute)
         bus.on("transcript.ready", self._on_transcript)
+        bus.on("chat.typed", self._on_typed)
         bus.on("listener.wake", self._on_wake_phrase)
         bus.on("sleep.wake", self._on_wake)
         bus.on("sleep.ask", self._on_sleep_asked)
@@ -284,9 +302,11 @@ class Conversation:
     # ----- Asleep and awake -----
 
     def _happened(self, event: str = "") -> None:
-        """Somebody is there: the time she is left alone begins again."""
+        """Somebody is there: the time she is left alone begins again. (Not for a typed line: whoever
+        types is not at the device, and it would be kept awake, and open, with nobody there.)"""
         with self._lock:
-            self._last_happened = time.monotonic()
+            if not event.startswith("chat."):
+                self._last_happened = time.monotonic()
             if event in BEGINS:
                 self._in_the_middle_of.add(BEGINS[event])
             elif event in ENDS:
@@ -773,4 +793,22 @@ class Conversation:
             args=(text, turn, ended),
             daemon=True,
             name="llm-stream",
+        ).start()
+
+    def _on_typed(self, id: int = 0, text: str = "", **_kw) -> None:
+        """A line typed on the dashboard. What she is saying, and what she listens for after it, are
+        left as they are. (Muted, or answering already, the client refuses it.)"""
+        with self._lock:
+            why = (TYPED_LOCKED if self._locked else TYPED_IN_SETUP if self._in_setup else TYPED_ASLEEP if self._asleep
+                   else TYPED_READING if self._reader() is not None and not self._answers_while_reading else "")
+        if why:
+            print(f"[conversation] The typed line {id} is not answered: {why}")
+            bus.emit("chat.refused", id=id, why=why)
+            return
+        forget = asks_to_forget(text)
+        threading.Thread(
+            target=self._llm_client.answer_typed,
+            args=(id, text, None if forget is None else lambda: self._forget(forget)),
+            daemon=True,
+            name="llm-typed",
         ).start()

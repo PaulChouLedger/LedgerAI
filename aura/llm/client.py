@@ -32,6 +32,10 @@ conversation has ended, and what he told her of himself is kept then.
              "llm.sentence"  text=str
              "llm.error"     error=str
              "llm.finished"
+             "chat.started"  id=int, text=str    the same of a line typed on the dashboard, which is answered in
+             "chat.sentence" id=int, text=str    text only: the speaker and the face listen to none of these, and no
+             "chat.finished" id=int              phrase is said before it
+             "chat.refused"  id=int, why=str     it is not answered, in words the page shows
     listens: "mute.toggled"  muted=bool
              "sleep.begin", "shutdown.begin", "restart.begin"   the conversation is over: what was told is kept now
 
@@ -42,7 +46,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from core.bus import bus
 from llm.engine import llm_engine
@@ -80,6 +84,57 @@ CONVERSATION_ENDS_AFTER_S = 300
 # 0: as soon as it is written, as until then.
 PHRASE_NOT_BEFORE_S = 1.2
 
+# What the dashboard shows for a typed line that has no answer.
+TYPED_MUTED = "Aura is muted. Unmute her at the device first."
+TYPED_ANSWERING = "She is answering. Send it when she is done."
+TYPED_STOPPED = "That was stopped at the device. Send it again."
+TYPED_NO_ANSWER = "Aura could not answer that. Send it again."
+
+
+class _Reply(threading.Event):
+    """One reply, as the event that cancels it. `typed`: the number of the dashboard's line it answers,
+    None for what was said to her. A typed one is ended once, by whoever is first: the reply when it is
+    written, or whoever cancels it, so that its "chat.finished" is always before the next reply's
+    "llm.started" and never taken for that one's end."""
+
+    def __init__(self, typed: Optional[int] = None) -> None:
+        super().__init__()
+        self.typed = typed
+        self._turn = threading.RLock()
+        self._began = self._over = self._said = False
+
+    def begins(self, text: str) -> None:
+        if self.typed is None:
+            bus.emit("llm.started", text=text)
+            return
+        with self._turn:
+            if not self._over:
+                self._began = True
+                bus.emit("chat.started", id=self.typed, text=text)
+
+    def says(self, sentence: str) -> None:
+        if self.typed is None:
+            bus.emit("llm.sentence", text=sentence)
+            return
+        with self._turn:
+            if not self._over:
+                self._said = True
+                bus.emit("chat.sentence", id=self.typed, text=sentence)
+
+    def ends(self, why: str = TYPED_NO_ANSWER) -> None:
+        """A typed reply is over; `why` is shown when nothing of an answer was given."""
+        if self.typed is None:
+            return
+        with self._turn:
+            if self._over:
+                return
+            self._over = True
+            if not self._said:
+                print(f"[llm_client] The typed line {self.typed} has no answer: {why}")
+                bus.emit("chat.refused", id=self.typed, why=why)
+            if self._began:
+                bus.emit("chat.finished", id=self.typed)
+
 
 class LLMClient:
     """Gets the reply to each thing the user says and emits it sentence by sentence."""
@@ -90,7 +145,7 @@ class LLMClient:
         # The reply being generated, as the event that cancels it; None when
         # there is none. Each reply has its own, so starting the next reply
         # cannot un-cancel the last.
-        self._reply: Optional[threading.Event] = None
+        self._reply: Optional[_Reply] = None
         self._reply_lock = threading.Lock()
         # Whether the reply that was asked for last was given passages of
         # the user's documents: the conversation listens for a reply to an
@@ -155,6 +210,7 @@ class LLMClient:
         if reply is None:
             return False
         reply.set()
+        reply.ends(TYPED_STOPPED)
         return True
 
     def stream_chat(self, text: str) -> bool:
@@ -167,13 +223,14 @@ class LLMClient:
             bus.emit("llm.finished")
             return False
 
-        cancelled = threading.Event()
+        cancelled = _Reply()
         with self._reply_lock:
             previous, self._reply = self._reply, cancelled
         if previous is not None:
             previous.set()
+            previous.ends(TYPED_STOPPED)
 
-        bus.emit("llm.started", text=text)
+        cancelled.begins(text)
         answered = False
         try:
             answered = self._reply_to(text, cancelled)
@@ -184,14 +241,42 @@ class LLMClient:
         bus.emit("llm.finished")
         return answered
 
-    def _reply_to(self, text: str, cancelled: threading.Event) -> bool:
+    def answer_typed(self, id: int, text: str, says: Optional[Callable[[], str]] = None) -> None:
+        """Answer line `id`, typed on the dashboard, in text only: the same conversation, documents and
+        model as what is said to her, on other events ("chat."). It never takes the place of another
+        reply: it is refused while there is one. What is said to her takes the place of it, as of any.
+        `says` does what the line asks without the model, and returns her answer; the turn is not kept."""
+        reply = _Reply(typed=id)
+        with self._reply_lock:
+            why = TYPED_MUTED if self._muted else TYPED_ANSWERING if self._reply is not None else ""
+            if not why:
+                self._reply = reply
+        if why:
+            reply.ends(why)
+            return
+        reply.begins(text)
+        try:
+            if says is not None:
+                reply.says(says())
+            else:
+                self._reply_to(text, reply)
+        finally:
+            with self._reply_lock:
+                if self._reply is reply:
+                    self._reply = None
+            reply.ends()
+
+    def _reply_to(self, text: str, cancelled: _Reply) -> bool:
         """Emit the sentences of the reply until `cancelled` is set, and keep
         the turn. Whether there was a sentence."""
-        self.gave_passages = False
-        self.last_sentence = ""
+        typed = cancelled.typed is not None
+        if not typed:                           # what the conversation asks of the last thing said to her
+            self.gave_passages = False
+            self.last_sentence = ""
         if not llm_engine.loaded:
             print("[llm_client] LLM is not loaded; no reply")
-            bus.emit("llm.error", error="LLM is not loaded")
+            if not typed:                       # (boot/without.py says it aloud)
+                bus.emit("llm.error", error="LLM is not loaded")
             return False
         looked = self.keeper.looking            # a look for Memory has the model: this waits for it
         self.keeper.heard(text)
@@ -242,7 +327,10 @@ class LLMClient:
             moment." before "You're welcome. Goodbye." (the Orin NX, 30 December), where the answer
             is a word or two and there is nothing to think about; nor for one simple thing asked outright
             ("What year is it?"), whose answer is there as soon, unless the look has the model. Called again with the passages for
-            what she did not know without them: what was said then stands for both."""
+            what she did not know without them: what was said then stands for both.
+            A typed line has none of either: nothing is said for it."""
+            if typed:
+                return
             if found:
                 self.gave_passages = True
             if phrased:
@@ -284,18 +372,22 @@ class LLMClient:
                     break
                 with order:
                     too_late.set()
-                if not said:
+                if not said and typed:
+                    print(f"[llm_client] first sentence to the dashboard ({len(sentence)} chars)")
+                elif not said:
                     part = ", as far as its first comma" if sentence.endswith((",", ";", ":")) else ""
                     print(f"[llm_client] first sentence to TTS{part} ({len(sentence)} chars)")
                 said.append(sentence)
-                self.last_sentence = sentence
-                bus.emit("llm.sentence", text=sentence)
+                if not typed:
+                    self.last_sentence = sentence
+                cancelled.says(sentence)
         except Exception as e:
             if cancelled.is_set():
                 print("[llm_client] Generation aborted")
             else:
                 print(f"[llm_client] Generation error: {e}")
-                bus.emit("llm.error", error=str(e))
+                if not typed:
+                    bus.emit("llm.error", error=str(e))
         finally:
             with order:
                 too_late.set()

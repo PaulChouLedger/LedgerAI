@@ -30,7 +30,8 @@ again after each part, by how long the parts so far have taken:
              "reading.progress"  documents=int, parts=int, done=int, left_s=float, quiet=bool
              "reading.end"       documents=int (read to their end), stopped=bool, quiet=bool, took_s=float
     listens: "reading.stop"      he had her stop (the screen): the rest is read when she is asleep
-             "listener.state", "tts.started", "tts.finished", "llm.started", "llm.finished"
+             "listener.state", "tts.started", "tts.finished", "llm.started", "llm.finished",
+             "chat.started", "chat.finished"    (a line typed on the dashboard)
                                  somebody speaks to her, or she speaks: the reading gives way
              "lock.state", "lock.opened"
                                  somebody is at the lock's page: no reading begins, and one gives way
@@ -257,7 +258,9 @@ class Reader:
         bus.on("tts.started", lambda **_kw: self._on_her(speaking=True))
         bus.on("tts.finished", lambda **_kw: self._on_her(speaking=False))
         bus.on("llm.started", lambda **_kw: self._on_her(answering=True))
+        bus.on("chat.started", lambda **_kw: self._on_her(answering=True))
         bus.on("llm.finished", lambda **_kw: self._on_her(answering=False))
+        bus.on("chat.finished", lambda **_kw: self._on_her(answering=False))
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", lambda **_kw: self._on_lock(locked=False))
         bus.on("sleep.begin", lambda **_kw: setattr(self, "_asleep", True))
