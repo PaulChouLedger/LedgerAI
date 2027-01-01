@@ -32,6 +32,15 @@ def _what_a_recording_does(*args):
     return namespace["_what_a_recording_does"](*args)
 
 
+PUCK_NAME = sys.modules["device.report"].puck_name
+
+
+@pytest.fixture(autouse=True)
+def no_puck_name(monkeypatch):
+    """What the settings of the machine the tests run on call the puck is not in what these tests send."""
+    monkeypatch.setattr("device.report.puck_name", lambda: "")
+
+
 @pytest.fixture(autouse=True)
 def no_voice_numbers(monkeypatch):
     """The voice's numbers are a file of their own, tested by themselves: here no journal is read for them."""
@@ -437,6 +446,54 @@ def test_a_report_says_which_device_it_is_from_by_the_name_the_device_has_on_the
     sent = []
     assert deliver("The clock is wrong.", "a log", "123:abc", post=_posts(sent), handle="rafael")
     assert sent[0][1].splitlines()[:2] == ["Report from aura-k7m2", "@rafael"]
+
+
+@pytest.mark.parametrize("given, first", [("kitchen", "Report from aura-4eed (kitchen)"), (None, "Report from aura-4eed"),
+                                          ("", "Report from aura-4eed"), ("  ", "Report from aura-4eed"),
+                                          ("two\nlines", "Report from aura-4eed (two lines)")])
+def test_the_name_the_user_gave_the_puck_follows_the_boards_in_parentheses(monkeypatch, given, first):
+    """The user, 1 January, 16:02: "Append puck name to board name", as `aura-4eed (puck name)`. Read from the
+    app's settings, where the face keeps it."""
+    from core.state import state
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-4eed.local")
+    monkeypatch.setattr("device.report.puck_name", PUCK_NAME)
+    monkeypatch.setattr(type(state), "puck_name", property(lambda self: given))
+    sent = []
+    assert deliver("The clock is wrong.", "a log", "123:abc", post=_posts(sent))
+    assert sent[0][1].splitlines()[0] == first
+
+
+def test_settings_that_cannot_be_read_leave_the_boards_name_alone(monkeypatch):
+    from core.state import state
+
+    def fails(self):
+        raise OSError("unreadable")
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-4eed.local")
+    monkeypatch.setattr("device.report.puck_name", PUCK_NAME)
+    monkeypatch.setattr(type(state), "puck_name", property(fails))
+    sent = []
+    assert deliver("The clock is wrong.", "", "123:abc", post=_posts(sent))
+    assert sent[0][1].splitlines()[0] == "Report from aura-4eed"
+
+
+def test_a_line_kept_while_there_was_no_network_has_the_name_of_when_it_is_sent(tmp_path, monkeypatch):
+    """The lead's choice, 1 January: as the name is when the line goes, so one kept overnight says which puck
+    it is from now."""
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-4eed.local")
+    names = ["kitchen"]
+    monkeypatch.setattr("device.report.puck_name", lambda: names[0])
+
+    def offline(url, fields, filename="", file_bytes=b""):
+        raise OSError("offline")
+    made = Reporter(token="123:abc", queue=tmp_path / "queue", post=offline, put_back=tmp_path / "update_put_back")
+    made._on_installed(commit="4f2a9c1")
+    made._flush()
+    names[0] = "study"
+    sent = []
+    made._post = _posts(sent)
+    made._start()
+    made.close()
+    assert [text.splitlines()[0] for _, text in sent] == ["From aura-4eed (study)"]
 
 
 def test_a_machine_with_no_id_to_make_a_name_from_says_its_hostname(monkeypatch):

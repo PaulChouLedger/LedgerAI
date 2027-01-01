@@ -30,7 +30,9 @@ deploy from a developer's machine.
 
 Every message begins with which device it is from, by the name the device
 has on the network ("Report from aura-k7m2"): the boards' hostnames are all
-"ubuntu".
+"ubuntu". The name the user gave the puck, when there is one, follows in
+parentheses ("Report from aura-k7m2 (kitchen)"), as the settings have it when
+the message is sent.
 
 A report that cannot be sent is kept in data/reports/ until one can, and
 so is that line.
@@ -103,6 +105,8 @@ from pathlib import Path
 from core.bus import bus
 from core.config import DATA_DIR, WORKSPACE_ROOT
 from device.local_name import own_name
+
+PUCK_NAME_CHARS = 63         # the most a name on the network has
 from device.update import PUT_BACK, PutBack, put_back_in
 
 # The feedback group. The number in the Telegram Web address is this without
@@ -549,12 +553,26 @@ def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str =
     return "\n".join(lines)[:4096]
 
 
+def puck_name() -> str:
+    """The name the user gave the puck (puck_name in the app's settings), or "" when none is set."""
+    try:
+        from core.state import state
+        name = state.puck_name
+    except Exception:           # settings that cannot be read leave the board's name alone
+        return ""
+    return " ".join(name.split())[:PUCK_NAME_CHARS] if isinstance(name, str) else ""
+
+
 def signs_as() -> str:
     """Which device a message is from: its name on the network, without the
-    ".local" ("aura-k7m2"; device/local_name.py), which no other device has.
-    The hostname is "ubuntu" on every board; it is said only on a machine
-    that has no id to make a name from."""
-    return own_name().removesuffix(".local") or socket.gethostname()
+    ".local" ("aura-k7m2"; device/local_name.py), which no other device has,
+    and the name the user gave it after, in parentheses ("aura-k7m2 (kitchen)";
+    the user, 1 January, 16:02: "Append puck name to board name"). The
+    hostname is "ubuntu" on every board; it is said only on a machine that has
+    no id to make a name from."""
+    board = own_name().removesuffix(".local") or socket.gethostname()
+    given = puck_name()
+    return f"{board} ({given})" if given else board
 
 
 def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -> dict:
