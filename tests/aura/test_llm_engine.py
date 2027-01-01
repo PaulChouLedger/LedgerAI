@@ -119,6 +119,8 @@ class Search:
         self.common = set()
         # what a document copies out of others (`in_its_own_words`): nothing, unless a test says
         self.own_words = None
+        # which documents are what somebody said (`is_an_account`): none, unless a test says
+        self.accounts = set()
         # the sections (`section_named`, `all_under`): (file, heading) -> [Found]; named by the heading's own
         # words in what is asked. None, unless a test says
         self.sections = {}
@@ -135,6 +137,9 @@ class Search:
     def is_common(self, sentence):
         from llm.library import said_as
         return said_as(sentence) in self.common
+
+    def is_an_account(self, file):
+        return file in self.accounts
 
     def in_its_own_words(self, files, question, found):
         return self.own_words(files, found) if self.own_words else (found, frozenset(), 0)
@@ -4444,3 +4449,15 @@ def test_what_states_a_term_is_not_explained_with_a_picture_of_her_own(rule):
     turns = [A_TURN[0], {"role": "assistant", "content": "It is to be paid within thirty days."}]
     list(engine.reply("Can you explain this in a different way?", turns))
     assert rule.EXPLAIN_AGAIN not in " ".join(last_of(messages) for messages, _settings in engine._llm.asked)
+
+
+def test_asked_what_an_interview_says_she_is_told_that_it_is_what_somebody_said(rule, capsys):
+    """The test puck, 1 January: "she says she saw it" came out as "she saw it"."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.accounts = {"Interview.pdf"}
+    list(engine.reply("What is the principal subject and key takeaway of the Interview?", []))
+    said = last_of(engine._llm.asked[-1][0])
+    assert said.index(rule.WHAT_IT_SAYS) < said.index(rule.ACCOUNT_IS_SAID) < said.index("[My question is:")
+    assert "She was told that it is what somebody said" in capsys.readouterr().out
+    list(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+    assert rule.ACCOUNT_IS_SAID not in last_of(engine._llm.asked[-1][0])

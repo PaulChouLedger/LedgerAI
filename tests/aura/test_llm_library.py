@@ -947,7 +947,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "having", "days_of",
-                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common",
+                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common", "is_an_account",
                       "section_named", "all_under", "said_before", "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
@@ -1078,3 +1078,29 @@ def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):
     paper = a_paper("DOC056_Bundle.pdf", *QUOTED[1:], "End of bundle.")
     of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE, first_id=101), "DOC056_Bundle.pdf": paper}
     assert a_search_of(data, of).in_its_own_words(["DOC056_Bundle.pdf"], "What is it about?", paper) == (paper, frozenset(), 0)
+
+
+SAID = ("Owen says he left the van in the yard. He recalls telling the day shift about the brake. He does not recall who came after him. "
+        "He believes the door was open. The notes were taken by the manager of the depot and were not signed.")
+
+
+@pytest.mark.parametrize("file, text, account", [
+    ("case/interview_owen_tarrant.txt", SAID, True), ("Deposition-of-Owen-Tarrant.pdf", SAID, True),
+    ("Statement of Nadia Brook.md", "I was loading the van. I heard a bang and I did not see who had been there.", True),
+    ("bank_statement_march.pdf", "Opening balance 410. Paid in 1,200. Paid out 380. Closing balance 1,230.", False),
+    ("deposition_exhibit_list.pdf", "Exhibit 1, the invoice. Exhibit 2, the photograph of the yard. Exhibit 3, the repair of the door.", False),
+    ("depot_report.pdf", SAID, False),                  # its name does not say that it is somebody's account
+    ("interview_empty.pdf", "", False),
+])
+def test_what_somebody_said_is_told_by_its_name_and_its_words(file, text, account):
+    from llm.library import gives_an_account
+    assert gives_an_account(file, text) is account
+
+
+def test_the_search_says_which_document_is_an_account(data, ingest):
+    put(data, "interview_owen_tarrant.txt", SAID)
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    assert search.is_an_account("interview_owen_tarrant.txt") and not search.is_an_account("household_notes.txt")
+    assert not search.is_an_account("gone.txt")

@@ -1149,6 +1149,16 @@ WHAT_IT_SAYS = ("[I am asking what this one document is and what it says. First 
 # the 9B wrote "contains no disputed or missing information", "No other facts about the user's life are found", and gave
 # a note to the reader ("record source IDs", "track request numbers") as what the document does (31 December, two blind readers).
 # ... and when it copies out the words of others (Search.in_its_own_words), those are not given, and she is told so.
+# (ACCOUNT_IS_SAID, when the document is what somebody said: Search.is_an_account.) Where an interview has "she says she saw",
+# she said "she saw", and where it has "he does not recall getting it", that he did not get it. On the test puck on 1 January,
+# thirteen interviews and depositions asked of three times each, two blind readers: both had 31 sentences as faulty without it
+# and 18 with it; a thing said given as a fact, 17 and 4. Told only to say "does not recall", she said so of what they had
+# denied. None: not told.
+ACCOUNT_IS_SAID = ("[This document is what a person said, and nothing in it is shown to be so. Your first sentence says only whose account it is, when "
+                   "it was given and what it is about, and nothing of what they say. Then give each thing as what that person says, the takeaway too, "
+                   "with the word the document has for it in the same sentence (says, recalls, believes, denies): never as something that is so or "
+                   "that happened. Say that they do not recall a thing only where they say that they do not recall it; what they say they did not do "
+                   "or did not see, they say they did not do or did not see. Keep words of theirs such as \"partly\", \"about\" and \"not necessarily\".]")
 SETS_OUT = ("[It also copies out the words of {count} of my other documents. They are left out here, and are not what this "
             "document says: say at the most, in a few words, that it sets out other records.]")
 
@@ -3004,6 +3014,9 @@ class LLMEngine:
                                          and asks_what_they_establish(prompt, self._search.files())) else ""
         if its:
             by_record = (SETS_OUT.format(count=copied_of) + "\n\n" if copied else "") + WHAT_IT_SAYS
+            if ACCOUNT_IS_SAID is not None and any(self._search.is_an_account(file) for file in its):
+                by_record += "\n\n" + ACCOUNT_IS_SAID
+                print("[llm_engine] She was told that it is what somebody said")
         elif by_record:
             print("[llm_engine] She was told to take them record by record")
         # ... or, asked yes or no of what several of them bear on, what points the other way and what would settle it

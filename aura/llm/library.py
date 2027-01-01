@@ -240,6 +240,11 @@ class Search:
             self._copied[file] = copied_from(file, self._of, self._common)
         return self._copied[file]
 
+    def is_an_account(self, file: str) -> bool:
+        """Whether the document `file` is what somebody said (gives_an_account)."""
+        self._current()
+        return gives_an_account(file, " ".join(passage.text for passage in self._of.get(file, ())))
+
     def in_its_own_words(self, files: list, question: str, found: list[Found]) -> tuple:
         """`found`, passages of the one document that `files` are, without those that have nothing of its
         own, and as many others that have, closest to `question` first, as went; with the sentences in
@@ -717,6 +722,21 @@ def names_it(file: str, text: str) -> bool:
 ITS_NUMBER = re.compile(r"^((section|article|clause|paragraph|item|no\.?)\s+)?\d+[.):]\s+")
 # So many sentences that lead into a copied record, from the one that names it, go with it.
 LEADS_IN = 5
+
+
+# A document that is what one person said: an interview, a deposition, a statement. Its name says so, and it says "she
+# says", "he recalls" or "I" in ACCOUNT_SHARE of its words or more: of a case's 108 documents the thirteen interviews and
+# depositions and their errata sheet do (1.9 to 3.7 in a hundred), and the exhibit list, the outlines for a deposition,
+# the table of the witnesses and the bank statements do not (0 to 1.7).
+ACCOUNT_SHARE = 0.018
+_ACCOUNT_NAME = re.compile(r"(?<![a-z])(interview|deposition|testimony|affidavit|declaration|statement|witness|transcript)", re.IGNORECASE)
+_SAYING = re.compile(r"\b(?:says|said|states|stated|recalls?|recalled|testif\w+|testimony|remembers?|believes?|claims?|confirms?)\b|\bI\b(?!\.)", re.IGNORECASE)
+
+
+def gives_an_account(file: str, text: str) -> bool:
+    """Whether the document `file`, whose words are `text`, is what somebody said, by its name and its words."""
+    words = len(text.split())
+    return bool(words and _ACCOUNT_NAME.search(re.sub(r"[_-]+", " ", file.rsplit("/", 1)[-1])) and len(_SAYING.findall(text)) >= ACCOUNT_SHARE * words)
 
 
 def copied_from(file: str, of: dict, common: frozenset) -> tuple:
