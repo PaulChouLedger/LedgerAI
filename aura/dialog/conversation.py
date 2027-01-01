@@ -59,7 +59,12 @@ December: "if typed, reponse should be text only in the dashboard. puck
 only reponsds when spoken to"): it goes to the same model with the same
 turns before it, and is refused where something said to her is not
 answered. Nothing is spoken for it, she does not listen after it, and it is
-nobody at the device: it does not keep her awake. **It is no command**:
+nobody at the device: it does not keep her awake. **It is answered while she
+is asleep and while she is locked** (the user, 31 December, 21:50: whoever
+types is not at the device, and after a quarter of an hour with nobody
+there she is both): asleep she stays asleep, and locked she stays locked.
+It waits for the first setup, and while she reads documents through she
+answers nothing, typed or said. **It is no command**:
 "go to sleep" typed is answered by the model. What it asks her to forget is
 forgotten, because the model would say that it was.
 
@@ -140,9 +145,7 @@ ENDS = {"llm.finished": "an answer", "chat.finished": "a typed answer", "shutdow
 NOT_REPLIED_TO = ("shutdown.begin", "restart.begin", "report.arm")
 
 # What the dashboard shows for a typed line she does not answer now.
-TYPED_LOCKED = "Aura is locked. Open her at the device first."
 TYPED_IN_SETUP = "Finish the setup at the device first."
-TYPED_ASLEEP = "Aura is asleep. Wake her at the device first."
 TYPED_READING = "She is reading your documents. Send it when she has finished."
 
 GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
@@ -799,7 +802,7 @@ class Conversation:
         """A line typed on the dashboard. What she is saying, and what she listens for after it, are
         left as they are. (Muted, or answering already, the client refuses it.)"""
         with self._lock:
-            why = (TYPED_LOCKED if self._locked else TYPED_IN_SETUP if self._in_setup else TYPED_ASLEEP if self._asleep
+            why = (TYPED_IN_SETUP if self._in_setup
                    else TYPED_READING if self._reader() is not None and not self._answers_while_reading else "")
         if why:
             print(f"[conversation] The typed line {id} is not answered: {why}")

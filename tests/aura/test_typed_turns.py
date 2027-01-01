@@ -171,12 +171,16 @@ def test_what_a_typed_line_asks_her_to_forget_is_forgotten_and_answered_in_text(
     assert desk.llm.forgotten and "I get up at six" in desk.lines[0][2] and desk.speaker.said == []
 
 
-@pytest.mark.parametrize("state, event, values", [
-    ("TYPED_LOCKED", "lock.state", {"locked": True}), ("TYPED_ASLEEP", "sleep.ask", {})])
-def test_a_typed_line_is_refused_where_something_said_is_not_answered(desk, state, event, values):
+@pytest.mark.parametrize("event, values", [("lock.state", {"locked": True}), ("sleep.ask", {})])
+def test_a_typed_line_is_answered_while_she_is_locked_or_asleep_and_she_stays_so(desk, event, values):
+    """The user, 31 December, 21:50: whoever types is not at the device, and after a quarter of an hour with
+    nobody there she is asleep, and locked when the lock is on."""
     desk.says(event, **values)
+    said_before, events_before = list(desk.speaker.said), list(desk.events)
     desk.types("What is the deductible?", id=9)
-    assert desk.refused == [(9, getattr(desk.module, state))] and desk.lines == []
+    assert until(lambda: desk.lines == [(9, "What is the deductible?", None)]) and desk.refused == []
+    assert desk.speaker.said == said_before and desk.events == events_before, "not woken, nothing said"
+    assert desk.conversation._locked == (event == "lock.state") and desk.conversation._asleep == (event == "sleep.ask")
 
 
 def test_a_typed_line_is_refused_in_the_first_setup_and_while_she_reads(desk):
