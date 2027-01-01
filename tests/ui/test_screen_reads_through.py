@@ -38,7 +38,7 @@ RUN = r'''
 import json, os, sys, threading, time, traceback
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])                 # the app's folder, as aura.py has it
-from PySide6.QtCore import QPointF, QTimer, Qt
+from PySide6.QtCore import QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -150,7 +150,8 @@ def look(name):
                               round(2 * control.mapToScene(QPointF(0, 0)).y()), round(control.height())],
         "widest": max([round(the(one).property("width")) for one in ("reads", "ready in") if named(one)] or [0]),
         "far": round(face.property("readFar"), 3), "round": round(face.property("drawnRound"), 3),
-        "the ring's sweep": round(the("ring").property("sweep")), "track": round(face.property("track"), 2),
+        "the ring's sweep": round(face.findChild(QObject, "ring").property("sweep")), "track": round(face.property("track"), 2),
+        "the ring is seen": "ring" in named("ring"),
         "the time is small": round(face.property("small"), 2),
         "glass": sorted(item.objectName() for item in on_the_face() if item.property("shaderStatus") is not None),
         "over the list": words("connected"),
@@ -273,9 +274,10 @@ def test_the_words_and_the_control_are_in_the_middle_of_the_round_face_and_insid
 
 def test_the_ring_is_as_far_round_as_she_has_read_over_a_faint_track(seen):
     begun, nine = seen["begun"], seen["nine parts read"]
-    assert (begun["far"], begun["round"], begun["the ring's sweep"], begun["track"]) == (0.0, 0.03, 11, 1.0), \
-        "a beginning that is seen"
-    assert (nine["far"], nine["round"], nine["the ring's sweep"]) == (0.375, 0.375, 135)
+    assert (begun["far"], begun["round"], begun["the ring's sweep"], begun["track"]) == (0.0, 0.0, 0, 1.0)
+    assert not begun["the ring is seen"], \
+        "run back to the top and gone, over the faint track: a stub left breathing there looked warped (the user, 31 December)"
+    assert (nine["far"], nine["round"], nine["the ring's sweep"], nine["the ring is seen"]) == (0.375, 0.375, 135, True)
     assert nine["ready in"] == "Ready in about 4 minutes"
 
 

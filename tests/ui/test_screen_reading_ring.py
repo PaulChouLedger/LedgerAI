@@ -1,9 +1,10 @@
-"""While she reads documents through, the ring is a bar as far round as she has read, at one thickness, and only
-its glow breathes (Face.qml, the ring).
+"""While she reads documents through, the ring is a bar as far round as she has read, and it is still: it neither
+swells nor does its glow breathe (Face.qml, the ring).
 
 The user at the puck, 31 December: "when reading document, loading bezel bar at the top gets distorted given
 pulsating bezel". Until then the bar breathed from 8 to 12 pixels every two seconds, inward only (its outer edge
-holds), and its round end with it. The screen runs here as in the app, in a process of its own with the
+holds), and its round end with it; and, as his film of the panel showed that evening ("distortion from pulsating
+bar in the back"), its glow, a band outside the bar, brightened and dimmed with it. The screen runs here as in the app, in a process of its own with the
 environment tools/ui/setup.sh makes, on Qt's "offscreen" platform. Skipped where that environment is not there.
 """
 import json
@@ -69,6 +70,5 @@ def test_the_bar_keeps_one_thickness_through_a_breath(seen):
     assert max(one["thickness"] for one in seen) - min(one["thickness"] for one in seen) < 0.01
 
 
-def test_its_glow_still_breathes_so_that_it_is_seen_to_be_at_work(seen):
-    """A still arc over still words was taken for a page that has stopped (the user, 16 December)."""
-    assert max(one["glow"] for one in seen) - min(one["glow"] for one in seen) > 0.15
+def test_nor_does_its_glow_breathe(seen):
+    assert max(one["glow"] for one in seen) - min(one["glow"] for one in seen) < 0.01

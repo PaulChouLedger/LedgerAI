@@ -379,9 +379,9 @@ Item {
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
     // while she shuts down, and all of it otherwise.
     // While she reads documents through it is as far round as she has read, whatever is on the face: a
-    // conversation, a page. A little of it is there from the beginning.
+    // conversation, a page. Until she has read something there is none of it, and the faint track alone.
     readonly property bool readRound: reading && !booting && !leaving && !locking
-    property real drawnRound: booting || leaving ? progress : readRound ? Math.max(0.03, readFar) : 1
+    property real drawnRound: booting || leaving ? progress : readRound ? readFar : 1
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
     property real wake: userShown || auraShown || conversed ? 1 : 0
     // 1 while the face says that she reads documents through.
@@ -467,14 +467,16 @@ Item {
             // thicker and brighter and back once in two seconds, from her first second to her last: it goes
             // round only as each model is loaded, and one that takes minutes left a still arc over still
             // words, which is a page that has stopped (the user's word, 16 December). While the face says
-            // that she reads documents through it is as far round as she has read, at one thickness, and its
-            // glow breathes: it goes on only as each part is read, a quarter of a minute. A bar that swelled
-            // and thinned looked warped (the user, 31 December: "distorted given pulsating bezel"). In a finger's grip it
+            // that she reads documents through it is as far round as she has read, still: it neither swells
+            // nor does its glow breathe (the user, 31 December, with a film of the panel: "distortion from
+            // pulsating bar in the back", the glow's band outside the bar). It moves as she reads. In a finger's grip it
             // is a little thicker and brighter, whatever she is doing: it has been taken hold of.
             Halo {
                 objectName: "ring"
                 anchors.centerIn: parent; size: 1134; turn: face.t * 30
-                visible: opacity > 0                 // muted it is not seen, and is not made anew as it turns
+                // Muted it is not seen, and is not made anew as it turns. While she reads and has read nothing yet it
+                // runs back to the top and is gone: a stub left there, breathing, looked warped (the user, 31 December).
+                visible: opacity > 0 && !(face.readRound && sweep < 1)
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
@@ -482,11 +484,12 @@ Item {
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.25 * face.starting * face.pulse
-                      + face.reads * (0.2 + 0.2 * face.pulse)
+                      + face.reads * 0.3
                       + 0.45 * face.locks * face.opened + 0.3 * face.gripped
                 opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped,
                                                  face.reads))
                          * (1 - face.silenced) * face.came
+                         * (face.readRound ? Math.min(1, sweep / 6) : 1)    // its last degrees fade as it runs back to nothing
             }
             // Muted: the ring is one dull red, and still.
             Halo {
