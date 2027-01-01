@@ -296,5 +296,5 @@ def test_without_a_lock_a_chat_cookie_is_refused_and_not_a_failure(chat):
     mine = {**PAGE, "Host": "127.0.0.1", "Cookie": "aura_chat=" + token}
     assert request(chat.server, "GET", "/chat?after=0", password=None, headers=mine)[0] == 401
     assert request(chat.server, "POST", "/chat", body=json.dumps({"text": "hi"}), password=None, headers=mine)[0] == 401
-    assert request(chat.server, "GET", "/", password=None, headers=mine)[0] in (302, 303)
+    assert request(chat.server, "GET", "/", password=None, headers=mine)[0] == 200, "the page, not a failure"
     assert chat.typed == []

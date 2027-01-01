@@ -487,11 +487,18 @@ def test_nothing_is_given_without_the_password(server, path):
     assert b"Choose files" not in body
 
 
-def test_a_browser_with_neither_cookie_nor_password_is_sent_to_the_page_that_asks_for_the_code(server):
-    """Not the browser's own password box: the password is not what a person is let in with."""
+def test_a_browser_with_neither_cookie_nor_password_is_given_the_page_which_asks_for_what_it_needs(server):
+    """The user, 1 January, 06:51: the dashboard asks for her passcode first, and the room and the code only for
+    Documents. The page has nothing of the user's in it; what it asks for answers 401 until it is let in, and
+    not with the browser's own password box."""
     status, headers, body = request(server, "GET", "/", password=None)
-    assert (status, headers["Location"], body) == (303, "/pair", b"")
+    assert status == 200 and b"Choose files" in body and "Set-Cookie" not in headers
     assert "WWW-Authenticate" not in headers
+    fetched = {"Sec-Fetch-Mode": "cors"}
+    status, headers, _body = request(server, "GET", "/documents", password=None, headers=fetched)
+    assert (status, headers.get("WWW-Authenticate")) == (401, None)
+    status, headers, _body = request(server, "GET", "/", password=None, headers=fetched)
+    assert (status, headers["Location"]) == (303, "/pair"), "what the page that asks for the code relies on"
 
 
 def test_the_browsers_password_box_is_at_login_and_leads_to_the_page(server):
@@ -1668,8 +1675,8 @@ def test_locked_no_browser_is_let_in_by_the_code_or_the_qr_code_and_each_is_told
     status, headers, body = request(server, "GET", "/p/" + shown["key"], password=None)
     assert status == 403 and "Set-Cookie" not in headers and b"Aura is locked." in body and b"Choose files" not in body
 
-    status, headers, _body = request(server, "GET", "/", password=None)
-    assert status == 303 and headers["Location"] == "/pair" and "Set-Cookie" not in headers
+    status, headers, _body = request(server, "GET", "/documents", password=None, headers={"Sec-Fetch-Mode": "cors"})
+    assert status == 401 and "Set-Cookie" not in headers
     assert server.pairing.shown()["paired"] == 0
     log = capsys.readouterr().out
     assert "was let in" not in log and "wrong code" not in log, "a code typed while she is locked is not a wrong one"
@@ -1795,7 +1802,7 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     assert body.count(b"<script>") == 1 and b"XMLHttpRequest" not in script
     assert script.count(b"fetch(") == 1 and b'fetch("/", { redirect: "manual", cache: "no-store" })' in script
     assert b'if (r.ok) location.replace("/");' in script and b"/user" not in script and b"/documents" not in script
-    status, headers, _nothing = request(server, "GET", "/", password=None)
+    status, headers, _nothing = request(server, "GET", "/", password=None, headers={"Sec-Fetch-Mode": "cors"})
     assert (status, headers["Location"]) == (303, "/pair") and "WWW-Authenticate" not in headers, "which is what it relies on"
     assert b"code.value.length === boxes.length" in script and b"go.disabled = !(on && full)" in script
     assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
@@ -1861,8 +1868,8 @@ def test_after_five_wrong_codes_not_even_the_new_one_is_taken_at_once(server):
 
 @pytest.mark.parametrize("cookie", ["aura=", "aura=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "other=1", "aura", ";;=;"])
 def test_a_cookie_that_was_not_given_out_here_opens_nothing(server, cookie, tmp_path):
-    status, headers, _body = request(server, "GET", "/", password=None, headers={"Cookie": cookie})
-    assert (status, headers["Location"]) == (303, "/pair")
+    status, _headers, body = request(server, "GET", "/", password=None, headers={"Cookie": cookie})
+    assert status == 200 and b"Choose files" in body, "the page, which has nothing of the user's"
     assert request(server, "GET", "/documents", password=None, headers={"Cookie": cookie})[0] == 401
     assert request(server, "POST", "/upload?name=notes.txt", body=b"hello", password=None,
                    headers={"Cookie": cookie, "Origin": f"https://127.0.0.1:{server.server_address[1]}"})[0] == 401
@@ -1872,8 +1879,8 @@ def test_a_cookie_that_was_not_given_out_here_opens_nothing(server, cookie, tmp_
 def test_a_browser_that_was_forgotten_is_sent_to_the_page_that_asks_for_the_code(server):
     token = let_in_by_key(server)
     assert server.pairing.forget_all() == 1
-    status, headers, _body = with_cookie(server, "GET", "/", token, origin=None)
-    assert (status, headers["Location"]) == (303, "/pair")
+    status, headers, _body = with_cookie(server, "GET", "/documents", token, origin=None)
+    assert status == 401
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 401
 
 
@@ -1895,8 +1902,8 @@ def test_one_browser_is_let_out_at_its_own_word_and_the_others_stay(server, data
     assert server.pairing.shown()["paired"] == 1, "which is what the screen's files page is told"
 
     # It is let in again only at the screen: what it had opens nothing, though it be sent all the same.
-    status, headers, _body = with_cookie(server, "GET", "/", mine, origin=None)
-    assert (status, headers["Location"]) == (303, "/pair")
+    status, headers, _body = with_cookie(server, "GET", "/documents", mine, origin=None)
+    assert status == 401
     assert with_cookie(server, "GET", "/pair", mine, origin=None)[0] == 200, "the page that asks for the code"
     assert with_cookie(server, "POST", "/upload?name=notes.txt", mine, body=b"hello")[0] == 401
     assert leave(server, mine)[0] == 401, "out twice: the second is nobody's"
@@ -1970,7 +1977,7 @@ def test_a_browser_let_in_again_while_it_has_its_cookie_counts_once(server, data
     assert server.pairing.shown()["paired"] == 2, "it and the other, where there would have been three"
     assert with_cookie(server, "GET", "/", second, origin=None)[0] == 200
     assert with_cookie(server, "GET", "/", other, origin=None)[0] == 200
-    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303, "the stay before is ended"
+    assert with_cookie(server, "GET", "/documents", first, origin=None)[0] == 401, "the stay before is ended"
     log = capfd.readouterr()
     assert log.out == (f"[upload] 127.0.0.1 was let in by {how} on the screen\n"
                        "[upload] 127.0.0.1 had been let in before, and counts once\n")
@@ -2039,8 +2046,8 @@ def test_a_quarter_of_an_hour_after_the_last_thing_done_the_browser_is_asked_for
     timer.now += 1
     capfd.readouterr()
 
-    status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
-    assert (status, headers["Location"], body) == (303, "/pair", b""), "the page that asks for the code"
+    status, headers, body = with_cookie(server, "GET", "/documents", token, origin=None)
+    assert status == 401, "the documents ask for the code again"
     status, _headers, body = with_cookie(server, "GET", "/pair", token, origin=None)
     assert status == 200 and b'name="code"' in body and b"Choose files" not in body
     for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=notes.txt"), ("POST", "/user"),
@@ -2068,7 +2075,7 @@ def test_what_the_page_asks_by_itself_keeps_no_stay_alive(server, timer):
             assert (status, headers["Location"]) == (303, "/"), path
     timer.now += MINUTE
     assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
-    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
 
 
 @pytest.mark.parametrize("method,path,body", [("GET", "/", None), ("POST", "/upload?name=notes.txt", b"hello"),
@@ -2103,17 +2110,17 @@ def test_two_hours_after_it_was_let_in_a_browser_is_asked_for_the_code_whatever_
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
     timer.now += 1
     assert with_cookie(server, "POST", "/upload?name=other.txt", token, body=b"hello")[0] == 401
-    status, headers, _body = with_cookie(server, "GET", "/", token, origin=None)
-    assert (status, headers["Location"]) == (303, "/pair")
+    status, headers, _body = with_cookie(server, "GET", "/documents", token, origin=None)
+    assert status == 401
 
 
 def test_a_browser_whose_stay_is_over_is_let_in_again_at_the_screen_and_only_there(server, timer):
     token = let_in_by_code(server)
     timer.now += 15 * MINUTE
-    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
     again = let_in_by_code(server, cookie=f"aura={token}")
     assert again != token and with_cookie(server, "GET", "/", again, origin=None)[0] == 200
-    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303, "what it had opens nothing, ever"
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401, "what it had opens nothing, ever"
     assert server.pairing.shown()["paired"] == 1
 
 
@@ -2200,7 +2207,7 @@ def test_one_computer_let_in_twice_without_its_cookie_counts_once(server, capfd)
     assert second != first
     assert server.pairing.shown()["paired"] == 1
     assert with_cookie(server, "GET", "/", second, origin=None)[0] == 200
-    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303, "the stay before is the one that ended"
+    assert with_cookie(server, "GET", "/documents", first, origin=None)[0] == 401, "the stay before is the one that ended"
     log = capfd.readouterr()
     assert log.out == ("[upload] 127.0.0.1 was let in by the code on the screen\n"
                        "[upload] 127.0.0.1 had been let in before, and counts once\n")
@@ -2214,7 +2221,7 @@ def test_a_second_phone_is_counted_beside_the_computer_and_each_again_takes_its_
     phone_again = let_in_by_key(server, "192.168.1.31")
     assert server.pairing.shown()["paired"] == 2
     assert with_cookie(server, "GET", "/", computer, origin=None)[0] == 200
-    assert with_cookie(server, "GET", "/", phone, origin=None)[0] == 303
+    assert with_cookie(server, "GET", "/documents", phone, origin=None)[0] == 401
     assert with_cookie(server, "GET", "/", phone_again, origin=None)[0] == 200
     another = let_in_by_key(server, "192.168.1.44")
     assert server.pairing.shown()["paired"] == 3 and with_cookie(server, "GET", "/", another, origin=None)[0] == 200
@@ -2236,7 +2243,7 @@ def test_which_phone_or_computer_asks_is_the_connections_address_and_nothing_a_r
     second = cookie_of(request(server, "POST", "/pair", body=f"code={server.pairing.shown()['code']}&room=1".encode(),
                                password=None, headers=says)[1])
     assert server.pairing.shown()["paired"] == 1, "both came from this machine"
-    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303 and with_cookie(server, "GET", "/", second, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/documents", first, origin=None)[0] == 401 and with_cookie(server, "GET", "/documents", second, origin=None)[0] == 200
 
 
 def test_two_addresses_are_two_phones_or_computers(server, upload, monkeypatch):
@@ -2266,7 +2273,7 @@ def test_two_addresses_are_two_phones_or_computers(server, upload, monkeypatch):
     assert server.pairing.shown()["paired"] == 2
     again = let_in_from("127.0.0.2")
     assert server.pairing.shown()["paired"] == 2
-    assert [with_cookie(server, "GET", "/", token, origin=None)[0] for token in (other, mine, again)] == [303, 200, 200]
+    assert [with_cookie(server, "GET", "/documents", token, origin=None)[0] for token in (other, mine, again)] == [401, 200, 200]
 
 
 def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothing_else_gets_in(server, data):
@@ -2289,8 +2296,8 @@ def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothi
     assert status == 403 and "Set-Cookie" not in headers and b"Choose files" not in body
     status, headers, body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
     assert status == 403 and "Set-Cookie" not in headers and b"There is no code just now" in body
-    status, headers, _body = request(server, "GET", "/", password=None)
-    assert (status, headers["Location"]) == (303, "/pair")
+    status, headers, _body = request(server, "GET", "/documents", password=None, headers={"Sec-Fetch-Mode": "cors"})
+    assert status == 401
     for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=other.txt"), ("POST", "/user"),
                          ("POST", "/remove?name=notes.txt")):
         assert request(server, method, path, body=b"{}" if method == "POST" else None, password=None)[0] == 401, path
@@ -2684,3 +2691,62 @@ def test_nothing_on_the_pages_moves_by_itself(upload):
     pair = upload.pair_html("")
     assert "transition: left 0.25s var(--settles), opacity 0.25s var(--settles);" in pair
     assert "@media (prefers-reduced-motion: reduce) { label.track b, label.track span { transition: none; } }" in pair
+
+
+# --- the room and the code, asked by the page when it opens Documents -----------------
+#
+# The user, 1 January, 06:51: "trying to access dashboard should ask for puck passcode and defeualt to starting in
+# chat interface. clking document tab then shows the room secure/code generated by puck in files page screen".
+
+def documents_pair(server, body, headers=None):
+    here = {"Origin": f"https://127.0.0.1:{server.server_address[1]}", "Host": f"127.0.0.1:{server.server_address[1]}"}
+    status, answer_headers, answer = request(server, "POST", "/documents/pair", body=json.dumps(body) if not isinstance(body, str) else body,
+                                             password=None, headers={**here, **(headers or {})})
+    return status, answer_headers, json.loads(answer)
+
+
+def test_the_page_is_let_in_to_the_documents_by_the_room_and_the_code(server, capsys):
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    status, headers, answer = documents_pair(server, {"room": True, "code": code})
+    assert (status, answer) == (200, {"ok": True})
+    token = cookie_of(headers)
+    assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200
+    assert server.pairing.shown()["paired"] == 1
+    log = capsys.readouterr().out
+    assert "was let in by the code on the screen" in log and code not in log
+
+
+@pytest.mark.parametrize("room, code, status, why", [
+    (False, "right", 400, "room"), ("yes", "right", 400, "room"), (True, "000000", 403, "wrong"), (True, 418205, 403, "wrong")])
+def test_the_page_is_told_why_the_code_did_not_let_it_in(server, upload, room, code, status, why):
+    server.pairing.open()
+    shown = server.pairing.shown()["code"]
+    if shown == "000000":
+        pytest.skip("the screen shows the code the test calls wrong")
+    answer_status, headers, answer = documents_pair(server, {"room": room, "code": shown if code == "right" else code})
+    assert (answer_status, answer) == (status, {"error": upload.NOT_LET_IN[why], "why": why})
+    assert "Set-Cookie" not in headers
+
+
+def test_no_code_shown_or_locked_the_page_is_told_so(server, upload):
+    assert documents_pair(server, {"room": True, "code": "418205"})[::2] == (409, {"error": upload.NOT_LET_IN["closed"], "why": "closed"})
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    server.pairing.she_is_locked(True)
+    assert documents_pair(server, {"room": True, "code": code})[::2] == (423, {"error": upload.NOT_LET_IN["locked"], "why": "locked"})
+
+
+def test_only_the_page_itself_gives_the_code(server):
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    assert documents_pair(server, {"room": True, "code": code}, headers={"Origin": "https://evil.example"})[0] == 403
+    assert request(server, "POST", "/documents/pair", body=json.dumps({"room": True, "code": code}), password=None)[0] == 403
+    assert server.pairing.shown()["code"] == code, "the code is still there to be given"
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", "x" * 300])
+def test_a_code_that_cannot_be_read_is_refused(server, body):
+    server.pairing.open()
+    assert documents_pair(server, body)[0] in (400, 413)

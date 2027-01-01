@@ -265,6 +265,8 @@ CHAT_ANSWERING = "She is answering. Send it when she is done."
 # used and CHAT_STAY_MOST_S at the most, over the app's restarts (CHAT_STAYS_FILE keeps the tokens' hashes),
 # and ends when the passcode is set anew or forgotten.
 CHAT_COOKIE = "aura_chat"
+# What a browser says of a request its page's script makes (Sec-Fetch-Mode); a page it opens says "navigate".
+FETCHED = ("cors", "same-origin", "no-cors")
 CHAT_STAY_IDLE_S = 7 * 24 * 3600
 CHAT_STAY_MOST_S = 30 * 24 * 3600
 CHAT_STAYS_FILE = DATA_DIR / "chat_stays.json"
@@ -3601,10 +3603,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._chat_since(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
             return
         if path == "/" and "Authorization" not in self.headers and not self._let_in_before(used=False):
-            if self._in_the_chat():
-                self._page(200, page_html(), NOT_KEPT)     # the page, for its Chat tab; nothing else answers it
+            if self.headers.get("Sec-Fetch-Mode") in FETCHED:
+                self._send_to("/pair")          # the page that asks for the code asks so whether it was let in
                 return
-            self._send_to("/pair")              # a browser that has not been let in, or no longer: not the password box
+            # Opened, the page itself, which has nothing of the user's in it and asks for what it needs: her
+            # passcode for the chat (POST /chat/pair), the room and the code for the documents (POST
+            # /documents/pair). The user, 1 January, 06:51: the passcode first, the code only for Documents.
+            self._page(200, page_html(), NOT_KEPT)
             return
         # The page being loaded is something done with a stay. What the page asks by itself is not.
         if not self._authorized(used=path == "/", box=path == "/login"):
@@ -3641,6 +3646,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path in ("/chat", "/chat/pair", "/chat/leave"):
             self._chat_asked(url.path)
+            return
+        if url.path == "/documents/pair":
+            if self._sent_by_the_page_itself():
+                self._take_code_asked()
             return
         if not self._authorized(used=False) or not self._from_this_page():
             return
@@ -3793,7 +3802,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(401, {"error": "passcode required"}, {"Cache-Control": "no-store"})
         return False
 
-    def _from_the_chats_page(self) -> bool:
+    def _sent_by_the_page_itself(self) -> bool:
         """The page itself, by what the browser says the request comes from (Origin): 403 otherwise."""
         origin = self.headers.get("Origin")
         if origin is not None and origin.lower() == "https://" + self.headers.get("Host", "").lower():
@@ -3803,11 +3812,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _chat_asked(self, path: str) -> None:
         if path == "/chat/pair":
-            if self._from_the_chats_page():
+            if self._sent_by_the_page_itself():
                 self._chat_pair()
             return
         if path == "/chat/leave":
-            if self._from_the_chats_page():
+            if self._sent_by_the_page_itself():
                 self.server.chat_stays.end(chat_token_given(self.headers.get("Cookie", "")))
                 self._json(200, {"ok": True}, {**NOT_KEPT, "Set-Cookie": f"{CHAT_COOKIE}=; Max-Age=0; Path=/; Secure; "
                                                                         "HttpOnly; SameSite=Strict"})
@@ -3978,6 +3987,30 @@ class _Handler(BaseHTTPRequestHandler):
             print(f"[upload] wrong code from {self.client_address[0]}")
             time.sleep(FAILED_LOGIN_DELAY_S)
         self._page(429 if why == "wait" else 403, pair_html(why))
+
+    def _take_code_asked(self) -> None:
+        """POST /documents/pair {"room": true, "code": "418205"}: the page's own way of asking for the room and
+        the code that Files on her screen shows, when the browser opens Documents. What it lets in to is what
+        the form of /pair lets in to."""
+        given, problem = self._read_json(MAX_CODE_BYTES)
+        if problem:
+            self._json(*problem)
+            return
+        code = given.get("code")
+        code = "".join(sign for sign in code if sign in "0123456789") if isinstance(code, str) else ""
+        token, why = self.server.pairing.take_code(code, confirmed=given.get("room") is True)
+        if token:
+            print(f"[upload] {self._peer()} was let in by the code on the screen")
+            before = cookie_given(self.headers.get("Cookie", ""))
+            if self.server.pairing.counts_once(token, before if before != token else "", self._peer()):
+                print(f"[upload] {self._peer()} had been let in before, and counts once")
+            self._json(200, {"ok": True}, self._cookie(token))
+            return
+        if why == "wrong":
+            print(f"[upload] wrong code from {self._peer()}")
+            time.sleep(FAILED_LOGIN_DELAY_S)
+        status = {"room": 400, "wrong": 403, "wait": 429, "closed": 409, "locked": 423}.get(why, 403)
+        self._json(status, {"error": NOT_LET_IN.get(why, NOT_LET_IN["wrong"]), "why": why}, {"Cache-Control": "no-store"})
 
     def _let_in(self, token: str) -> None:
         """Give the browser its token. One that shows the cookie of a stay it
@@ -4326,6 +4359,10 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if cookie_given(self.headers.get("Cookie", "")) and "Authorization" not in self.headers and not box:
             self._json(401, {"error": "not let in any more"}, {"Cache-Control": "no-store"})
+            return False
+        if not box and "Authorization" not in self.headers and self.headers.get("Sec-Fetch-Mode") in FETCHED:
+            # The page asks, in a browser that has the page without the code: not the browser's password box.
+            self._json(401, {"error": "code required"}, {"Cache-Control": "no-store"})
             return False
         self._json(401, {"error": "password required"},
                    {"WWW-Authenticate": 'Basic realm="Aura", charset="UTF-8"'})
