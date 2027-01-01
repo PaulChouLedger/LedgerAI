@@ -54,7 +54,7 @@ from llm.filler import filler
 from llm import kept
 from llm.keeps import Keeper
 from llm.reads import reader
-from llm.said import asks_one_simple_thing, ends_the_conversation
+from llm.said import asks_one_simple_thing, ends_the_conversation, only_thanks
 
 # The turns the model is shown of the conversation so far. Each is a question
 # and its reply. 20 since 28 December, where they were 4 (the user chose it, for a
@@ -325,7 +325,7 @@ class LLMClient:
             is given none gets one of the other kind, at once, when the model reads the conversation
             so far first or a look for Memory has it. None for what ends the conversation: "Give me a
             moment." before "You're welcome. Goodbye." (the Orin NX, 30 December), where the answer
-            is a word or two and there is nothing to think about; nor for one simple thing asked outright
+            is a word or two and there is nothing to think about; nor for thanks alone; nor for one simple thing asked outright
             ("What year is it?"), whose answer is there as soon, unless the look has the model. Called again with the passages for
             what she did not know without them: what was said then stands for both.
             A typed line has none of either: nothing is said for it."""
@@ -340,7 +340,7 @@ class LLMClient:
                 asked = llm_engine.as_written if getattr(llm_engine, "as_heard", None) else text
                 if not filler.ask(asked or text, the_phrase):
                     the_plain_phrase("there is no small model to write one")
-            elif (looked or history and not asks_one_simple_thing(text)) and not ends_the_conversation(text):
+            elif (looked or history and not asks_one_simple_thing(text)) and not (ends_the_conversation(text) or only_thanks(text)):
                 phrased.append(True)
                 with order:
                     phrase = "" if cancelled.is_set() or too_late.is_set() else filler.thinks()

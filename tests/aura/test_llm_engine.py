@@ -390,7 +390,7 @@ def test_what_asks_for_something_or_speaks_of_what_is_the_users_is_told_that_not
 
 
 @pytest.mark.parametrize("said", [
-    "That's not very helpful.", "Thank you.", "I have nothing on right now.", "Not much.", "No, you're wrong. It's Sydney.",
+    "That's not very helpful.", "Good morning.", "I have nothing on right now.", "Not much.", "No, you're wrong. It's Sydney.",
     "I'm going to drive ten hours through the night.", "Spiders are insects, aren't they?", "Okay.", "Well, and...",
 ])
 def test_a_remark_comes_as_it_was_said(engine_module, said):
@@ -441,9 +441,26 @@ def test_the_user_ending_the_conversation_comes_with_a_note_that_it_does(engine_
     assert ask(engine_module, said, [])[-1]["content"] == said
 
 
+@pytest.mark.parametrize("said", ["Okay, thank you.", "Thank you.", "Thanks a lot.", "Great, thanks.", "Thank you so much for your help.",
+                                  "Thank you, that's very helpful."])
+def test_thanks_alone_comes_with_a_note_that_it_asks_for_nothing(engine_module, monkeypatch, said):
+    """The Orin NX, 1 January: "Okay, thank you." after three answers about a contract was answered with more advice."""
+    note = engine_module.ONLY_THANKS
+    assert ask(engine_module, said, [])[-1]["content"] == f"{note}\n\n{said}"
+    assert ask(engine_module, said, [passage(PASSAGE)])[-1]["content"] == f"{note}\n\n{said}", "whatever was found"
+    monkeypatch.setattr(engine_module, "ONLY_THANKS", None)
+    assert ask(engine_module, said, [])[-1]["content"] == said
+
+
+@pytest.mark.parametrize("said", ["Yes, thank you.", "Please, thank you.", "Thank you, and what does clause four say?", "Thanks, tell me more.",
+                                  "Thank you. I signed it in May.", "No, thank you.", "Okay.", "Great."])
+def test_thanks_with_something_else_is_not_thanks_alone(engine_module, said):
+    assert not engine_module.only_thanks(said)
+
+
 def test_the_note_can_be_given_with_everything_or_with_nothing(engine_module, monkeypatch):
     monkeypatch.setattr(engine_module, "NOTE_FOR", None)
-    assert ask(engine_module, "Thank you.", [])[-1]["content"] == engine_module.NO_PASSAGES + "\n\nThank you."
+    assert ask(engine_module, "Good morning.", [])[-1]["content"] == engine_module.NO_PASSAGES + "\n\nGood morning."
     monkeypatch.setattr(engine_module, "NO_PASSAGES", None)
     assert ask(engine_module, "Who is our dentist?", [])[-1]["content"] == "Who is our dentist?"
 
@@ -829,7 +846,7 @@ def test_a_follow_up_that_finds_nothing_on_its_own_gets_what_the_conversation_fi
     assert files(engine.find("And his?", EARLIER)) == ["7.txt", "8.txt", "9.txt"]
 
 
-@pytest.mark.parametrize("said", ["Thanks.", "What color is the sky?", "Who wrote Pride and Prejudice?"])
+@pytest.mark.parametrize("said", ["Good morning.", "What color is the sky?", "Who wrote Pride and Prejudice?"])
 def test_what_is_about_something_else_and_finds_nothing_gets_nothing_of_the_conversation(rule, monkeypatch, said):
     """Seen on the Orin NX on 14 December: "What color is the sky?", asked after a question about a paper,
     was given two passages of the paper and answered "The sky is blue during the day. This is a general
@@ -933,7 +950,7 @@ def test_what_says_what_it_wants_or_asks_for_nothing_is_no_request_for_more(rule
     # ... and a remark that is not close to anything is given nothing, its own or the conversation's
     ("Thanks.", 0.51, 0.78, None),
     ("Hello there.", 0.51, 0.78, None),
-    ("Thanks.", 0.63, 0.78, "1.txt"),
+    ("Good morning.", 0.63, 0.78, "1.txt"),
 ])
 def test_only_a_question_that_points_back_and_scores_a_tenth_better_with_the_others_is_searched_for_so(
         rule, question, alone, with_the_others, first):
@@ -1199,7 +1216,7 @@ def test_what_says_she_missed_it_goes_on_from_what_was_asked_before(rule, said, 
     assert engine.find(said, []) == [], "and it is weighed as before at the start of a conversation"
 
 
-@pytest.mark.parametrize("said", ["Thanks.", "Thank you.", "Not much.", "I have nothing on right now.",
+@pytest.mark.parametrize("said", ["Good morning.", "Hello there.", "Not much.", "I have nothing on right now.",
                                   "I've had a rough day.", "That's not very helpful."])
 def test_a_remark_is_not_given_what_is_not_close_whatever_words_the_documents_have(rule, capsys, said):
     """One word of anything that is said is in some passage of twenty documents, and is then all of its
@@ -1288,7 +1305,7 @@ def test_the_user_ending_the_conversation_is_given_nothing_whatever_was_found(ru
     assert "searched for as the conversation" not in log
 
 
-@pytest.mark.parametrize("said", ["Thank you.", "That's it, the blue one.", "So that's it?", "That is all I know."])
+@pytest.mark.parametrize("said", ["Good morning.", "That's it, the blue one.", "So that's it?", "That is all I know."])
 def test_what_is_no_ending_is_weighed_as_ever(rule, said):
     engine = engine_with(rule, Model(), scored(0.71, 0.60))
     assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
@@ -1320,7 +1337,7 @@ def test_a_question_about_herself_can_be_taken_as_any_question_is(rule, monkeypa
 def test_a_remark_can_be_taken_as_a_question_is(rule, monkeypatch):
     monkeypatch.setattr(rule, "ASKS", None)
     engine = engine_with(rule, Model(), scored(0.61, 0.58))
-    assert files(engine.find("Thanks.", [])) == ["1.txt", "2.txt"]
+    assert files(engine.find("Good morning.", [])) == ["1.txt", "2.txt"]
 
 
 @pytest.mark.parametrize("score, of_its_words, given", [
@@ -1342,12 +1359,12 @@ def test_it_is_given_when_it_is_close_or_the_documents_have_the_questions_words(
 
 def test_what_the_conversation_finds_is_weighed_the_same_way(rule):
     """Searched for together with the questions before it, "Thank you." finds what they found."""
-    engine = engine_with(rule, Model(), {"Thank you.": scored(0.58, 0.55),
-                                         "Who is the plumber? Thank you.": numbered(7, 8)})
-    engine._search.of_its_words = {"Thank you.": 0.0, "Who is the plumber? Thank you.": 0.2}
-    assert engine.find("Thank you.", ["Who is the plumber?"]) == []
-    engine._search.of_its_words["Who is the plumber? Thank you."] = 1.0
-    assert engine.find("Thank you.", ["Who is the plumber?"]) == [], \
+    engine = engine_with(rule, Model(), {"Good morning.": scored(0.58, 0.55),
+                                         "Who is the plumber? Good morning.": numbered(7, 8)})
+    engine._search.of_its_words = {"Good morning.": 0.0, "Who is the plumber? Good morning.": 0.2}
+    assert engine.find("Good morning.", ["Who is the plumber?"]) == []
+    engine._search.of_its_words["Who is the plumber? Good morning."] = 1.0
+    assert engine.find("Good morning.", ["Who is the plumber?"]) == [], \
         "it found nothing of its own and does not go on with what was said: nothing of the conversation's"
     engine._search.found["And his number?"] = scored(0.58, 0.55)
     engine._search.found["Who is the plumber? And his number?"] = numbered(7, 8)
@@ -1359,8 +1376,8 @@ def test_what_the_conversation_finds_is_weighed_the_same_way(rule):
 def test_the_rule_can_be_switched_off(rule, monkeypatch):
     monkeypatch.setattr(rule, "WEAK_UNDER", None)
     engine = engine_with(rule, Model(), scored(0.60, 0.58))
-    engine._search.of_its_words = {"Thank you.": 0.0}
-    assert files(engine.find("Thank you.", [])) == ["1.txt", "2.txt"]
+    engine._search.of_its_words = {"Good morning.": 0.0}
+    assert files(engine.find("Good morning.", [])) == ["1.txt", "2.txt"]
 
 
 # ── Who she is ──────────────────────────────────────────────────────────────

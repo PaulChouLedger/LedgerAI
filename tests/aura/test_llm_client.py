@@ -550,6 +550,18 @@ def test_one_simple_thing_asked_outright_has_no_phrase_and_what_is_to_be_thought
     assert ("llm.filler" not in llm.names()) == simple
 
 
+@pytest.mark.parametrize("said, thanks", [("Okay, thank you.", True), ("Thanks a lot.", True), ("Yes, thank you.", False),
+                                          ("Thank you. Why is that so?", False)])
+def test_thanks_alone_has_no_phrase_after_a_conversation(llm, said, thanks):
+    """The Orin NX, 1 January: "One moment." before the answer to "Okay, thank you.\""""
+    llm.replies("What is the capital of France?", ["Paris."])
+    llm.client.stream_chat("What is the capital of France?")
+    llm.events.clear()
+    llm.replies(said, ["You're welcome."])
+    llm.client.stream_chat(said)
+    assert ("llm.filler" not in llm.names()) == thanks
+
+
 def test_one_simple_thing_that_is_given_passages_keeps_its_phrase_of_looking(llm):
     llm.replies("Hello there.", ["Hello."])
     llm.client.stream_chat("Hello there.")

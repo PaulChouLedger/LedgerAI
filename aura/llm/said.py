@@ -72,6 +72,28 @@ def ends_the_conversation(text: str) -> bool:
     return bool(strong or (no and thanks))
 
 
+# Words of praise that go with thanks and ask for nothing: "Great, thank you.", "Perfect, thanks a lot.", "Thanks for
+# your help.", "Thank you, that's very helpful."
+_PRAISE_RE = _one_of(
+    r"(?:for|of)\s+(?:that|this|it|the\s+help|your\s+help|helping(?:\s+me)?|the\s+(?:information|info|advice|answer))",
+    r"(?:that(?:'s|\s+is|\s+was)|this\s+is|you(?:'re|\s+are|'ve\s+been|\s+have\s+been))\s+(?:(?:very|really|so|quite)\s+)?"
+    r"(?:helpful|great|good|perfect|useful|kind|wonderful|nice|clear)",
+    r"great|good|perfect|excellent|wonderful|awesome|nice|cool|lovely|got\s+it|i\s+see|understood|very\s+much|a\s+lot|so\s+much|again|oh")
+
+
+def only_thanks(text: str) -> bool:
+    """Whether `text` is thanks and nothing else ("Okay, thank you."). It ends nothing (ends_the_conversation), but it
+    asks for nothing either: after three answers about a contract it had "One moment." before it, and then forty
+    seconds more of the advice (the Orin NX, 1 January). Thanks with anything else said, or a question, is not it, nor "Yes, thank you." and
+    "Please, thank you.", which may take what she offered."""
+    said = text.replace("\u2019", "'")
+    if "?" in said or re.search(r"\bplease\b", said, re.IGNORECASE):
+        return False
+    left, thanks = _THANKS_RE.subn(" ", said)
+    left = _BESIDE_RE.sub(" ", _PRAISE_RE.sub(" ", left))
+    return bool(thanks) and not re.search(r"\w", left)
+
+
 # One thing asked for outright, which is answered in a sentence: the time, the year, the day, the capital of
 # France. It has no phrase before its answer when it is given nothing of the documents (llm/client.py; the user,
 # 31 December: "One moment." was said before the year, for longer than the year took). Short, one question,

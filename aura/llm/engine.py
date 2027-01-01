@@ -21,7 +21,7 @@ from typing import Callable, Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
-from llm.said import ends_the_conversation
+from llm.said import ends_the_conversation, only_thanks
 from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
 from llm.told import is_on as keeps_what_is_said
 from ingest.api import Exchange, Thread, rests_on, where
@@ -754,6 +754,9 @@ TELLS = re.compile(r"^\W*((and|so|well|oh|also|okay|ok)\b\W*)*(my|our)\b[^?]*?\s
 # documents." (tools/simulate/ask.py, the Mac, 15 December.) AN_ENDING None:
 # what was said comes alone, as until then.
 AN_ENDING = "[I need nothing more for now. Answer in a word or two.]"
+# ... and with thanks alone (only_thanks), which ends nothing: without it "Okay, thank you." after three answers about a
+# contract was answered with forty seconds more of advice and a question (the Orin NX, 1 January). None: it comes alone.
+ONLY_THANKS = "[I am only thanking you, and ask for nothing. Say that I am welcome, in a few words, and nothing more: no advice and no question.]"
 
 # What the user said, once more, after the passages found for it: they are
 # several hundred words, and the question is what the model must have before
@@ -1720,10 +1723,11 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     name = state.active_user_name
     if name:
         day = f"{day} {USER.format(name=name)}"
-    limits = "" if ends_the_conversation(prompt) else told.limits_text(prompt)
+    limits = "" if ends_the_conversation(prompt) or only_thanks(prompt) else told.limits_text(prompt)
     given = "\n\n".join(part for part in (of_himself, passages, THINKS_AID if thinks and passages else "") if part)
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
+            else f"{ONLY_THANKS}\n\n{prompt}" if ONLY_THANKS and only_thanks(prompt)
             else (f"{prompt}\n\n{THINKS_NOTE}" if THINKS_NOTE_AFTER else f"{THINKS_NOTE}\n\n{prompt}") if thinks and THINKS_NOTE
             else f"{NOT_READ_YET or NO_PASSAGES}\n\n{prompt}" if first_without and NO_PASSAGES and (NOTE_FOR is None
                                                                                          or re.search(NOTE_FOR, prompt, re.IGNORECASE)
@@ -2398,6 +2402,8 @@ class LLMEngine:
             return ""
         if AN_ENDING_GETS_NOTHING and ends_the_conversation(said):
             return "is not given, as this ends the conversation"
+        if ONLY_THANKS and only_thanks(said):
+            return "is not given, as this is thanks alone"
         if THE_CLOCK is not None and THE_CLOCK.match(said):
             return "is not given, as this asks for the time or the day"
         if MADE_UP is not None and MADE_UP.search(said) and not MINE.search(said) and not self._named_document(said):
@@ -2861,8 +2867,8 @@ class LLMEngine:
         elif ASKS_WHAT_ELSE_IT_SAYS.search(prompt) and WHAT_ELSE_ON_IT.search(prompt) and ASKS_WHAT_ELSE.search(prompt):
             found = self._of_the_one_document(found)
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
-        of_himself = "" if ends_the_conversation(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
-        limits = [] if ends_the_conversation(prompt) else told.limits(prompt)
+        of_himself = "" if ends_the_conversation(prompt) or only_thanks(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
+        limits = [] if ends_the_conversation(prompt) or only_thanks(prompt) else told.limits(prompt)
         if of_himself == NOTHING_KNOWN and self.of_earlier:
             of_himself = ""             # "What did I tell you about ...?": she has it, of an earlier conversation
         # how many things and how many limits, for the simulation's report
@@ -3141,7 +3147,7 @@ class LLMEngine:
         place of `found`); ("", [], False) for what is given nothing. The top of this file says
         which (RECALLED)."""
         self.of_earlier = 0
-        if RECALLED is None or self._search is None or ends_the_conversation(said):
+        if RECALLED is None or self._search is None or ends_the_conversation(said) or only_thanks(said):
             return "", [], False
         back = asks_back(said, earlier)
         try:
