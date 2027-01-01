@@ -1051,6 +1051,29 @@ def test_a_document_is_given_in_its_own_words_and_others_of_its_own_take_the_pla
     assert search.in_its_own_words(["DOC012_Lease.pdf"], "What is it about?", lease) == (lease, frozenset(), 0)
 
 
+def test_what_stands_word_for_word_in_another_document_it_names_is_not_its_own_either(data, monkeypatch):
+    """The 31st of December: two sets of requests copy the same records in and each other's requests, so neither
+    is the shorter, and she gave the other set's requests as this one's."""
+    mine = ("These are the first requests, under DOC053.", "Produce the ledger of the year.", "Produce the bank statements.",
+            "Produce every mail about refunds.", "Produce the roster of volunteers.", "Produce the minutes of the board.")
+    paper = a_paper("DOC055_Requests.pdf", *mine, *QUOTED, "Admit that the rent was late.", "Admit that notice was sent.",
+                    "Admit that the roof leaked.", first_id=201)
+    of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE, first_id=101), "DOC055_Requests.pdf": paper,
+          "DOC053_Requests.pdf": a_paper("DOC053_Requests.pdf", *mine[1:], *(f"Request {n} of the set is held back." for n in range(20)),
+                                          first_id=301),
+          "DOC060_Letter.pdf": a_paper("DOC060_Letter.pdf", "Admit that the rent was late.", first_id=401)}
+    assert library.copied_from("DOC055_Requests.pdf", of, frozenset())[1] == 1, "DOC053 is not the shorter: only the lease is copied"
+    search = a_search_of(data, of)
+    assert search._elsewhere(["DOC055_Requests.pdf"]) >= {library.said_as(one) for one in mine[1:]}, "in DOC053, which it names"
+    assert library.said_as("Admit that the rent was late.") not in search._elsewhere(["DOC055_Requests.pdf"]), \
+        "DOC060 has it too, and is not named: it may have copied it out of this one"
+    found, _, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
+    assert paper[1] not in found and paper[0] in found and len(found) == 2, "the other set's requests went, another of its own came"
+    monkeypatch.setattr(library, "OWN_IS_ITS_ALONE", False)
+    found, _, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
+    assert paper[1] in found
+
+
 def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):
     paper = a_paper("DOC056_Bundle.pdf", *QUOTED[1:], "End of bundle.")
     of = {"DOC012_Lease.pdf": a_paper("DOC012_Lease.pdf", *LEASE, first_id=101), "DOC056_Bundle.pdf": paper}

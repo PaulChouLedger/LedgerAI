@@ -1135,10 +1135,16 @@ WHAT_IT_IS_ABOUT = re.compile(r"\b((principal |main |key )?(subject|takeaways?|g
                               r"(subject|takeaways?|gist))? of|main points? (of|in)|what('s| is| are) .{3,120} (all )?about\W*$)", re.IGNORECASE)
 WHAT_IT_SAYS = ("[I am asking what this one document is and what it says. First what kind of document it is, as its title has it, and "
                 "whose it is, or from whom to whom. Then each separate thing it says itself, one short sentence each, with its names, "
-                "figures and dates whole, and what it says is disputed, missing or not established about that very thing. Leave out the "
-                "notices that any such document has: that it is an example or a simulation, and general warnings about proof. Say only "
+                "figures and dates whole, and what it says is disputed, missing or not established about that very thing. Never say that "
+                "it disputes nothing or that nothing is missing or not established. Leave out the notices that any such document has: that it is an example or "
+                "a simulation, and general warnings about proof; and a note that tells its reader what to do with it (to track, record "
+                "or keep things apart) is no act of the document's own. Nothing of me or my life: this asks about the document. Say only "
                 "what this document says, not what other documents say, and say a request, a claim or a question in it as a request, a "
                 "claim or a question, not as a fact. Five short sentences at the most, and nothing twice.]")
+# Nothing of the user, and never that nothing is disputed or missing (asked for it only where the document says so, she
+# said so of four documents with a list of what is not established, against three before): held to the whole document,
+# the 9B wrote "contains no disputed or missing information", "No other facts about the user's life are found", and gave
+# a note to the reader ("record source IDs", "track request numbers") as what the document does (31 December, two blind readers).
 # ... and when it copies out the words of others (Search.in_its_own_words), those are not given, and she is told so.
 SETS_OUT = ("[It also copies out the words of {count} of my other documents. They are left out here, and are not what this "
             "document says: say at the most, in a few words, that it sets out other records.]")

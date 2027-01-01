@@ -104,6 +104,11 @@ COMMON_LEAST = 5
 COPIED_SHARE = 0.3
 COPIED_LEAST = 2
 OWN_LEAST = 3
+# ... and a sentence of it that stands word for word in another document it names is not its own either: two sets
+# of requests of the case file that copy the same 44 records in have 239 sentences each, 235 of them the
+# same, so neither is the shorter; of the 25 sentences of one that were left as its own, 20 stood in other
+# documents, and she gave the other set's requests as its own. False: only what copied_from finds.
+OWN_IS_ITS_ALONE = True
 
 # The vectors of the passages written about the documents (llm/about.py), kept in the data folder beside
 # what the ingest makes (a reset erases it with that), by a digest of the model's name and of the text: what
@@ -173,6 +178,7 @@ class Search:
         self._maps: dict = {}                       # file -> its map, where it has one that is written
         self._common: frozenset = frozenset()       # the sentences that stand in many of the documents (is_common)
         self._copied: dict = {}                     # file -> (what of it is copied, from how many), for those asked for
+        self._held_by: Optional[dict] = None        # sentence (said_as) -> the files it stands in (OWN_IS_ITS_ALONE)
         self._kept: Optional[dict] = None           # digest -> vector, as ABOUT_VECTORS has them (None: not read yet)
 
     def _current(self) -> int:
@@ -191,6 +197,7 @@ class Search:
             self._hyphened = hyphened
             self._common = common_sentences(self._of)
             self._copied = {}
+            self._held_by = None
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
             texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
@@ -245,7 +252,8 @@ class Search:
         if not copied:
             return found, frozenset(), 0
         not_own = copied | self._common
-        own = {passage.id: {said_as(one.text) for one in where.sentences(passage)} - not_own
+        elsewhere = self._elsewhere(files) if OWN_IS_ITS_ALONE else frozenset()
+        own = {passage.id: {said_as(one.text) for one in where.sentences(passage)} - not_own - elsewhere
                for file in files for passage in self._of.get(file, ())}
         if len(set().union(*own.values())) < OWN_LEAST:
             return found, frozenset(), 0
@@ -256,6 +264,21 @@ class Search:
             others = sorted(self._documents.scored(question, others), key=lambda one: -one.score)
             kept += others[:len(found) - len(kept)]
         return kept, copied, of
+
+    def _elsewhere(self, files: list) -> frozenset:
+        """The sentences of `files` that stand word for word in another document that they name too: one that
+        another document copies out of it is still its own."""
+        if self._held_by is None:
+            held: dict = {}
+            for file, passages in self._of.items():
+                for passage in passages:
+                    for one in where.sentences(passage):
+                        held.setdefault(said_as(one.text), set()).add(file)
+            self._held_by = held
+        text = " ".join(passage.text for file in files for passage in self._of.get(file, ())).lower()
+        named = {other for other in self._of if other not in files and names_it(other, text)}
+        return frozenset(sentence for file in files for passage in self._of.get(file, ()) for one in where.sentences(passage)
+                         for sentence in (said_as(one.text),) if self._held_by.get(sentence, set()) & named)
 
     def ready(self) -> int:
         """Read the documents as they are now and run the embedding model once, and say how many
