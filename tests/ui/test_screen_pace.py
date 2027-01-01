@@ -70,6 +70,10 @@ STEPS = [*A_QUESTION_ASKED,
          ["tts.started"], ["tts.sentence", {"text": "The plumber is Dev Okafor."}], ["llm.finished"], ["tts.finished"]]
 
 
+# His words come into his bubble and hers comes under it, while she thinks: at every refresh until they have.
+THE_BUBBLES_COME = [["thinking", "", 1], ["thinking", "", 2]]
+
+
 def ran(paced: bool, steps=STEPS) -> dict:
     done = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(paced), json.dumps(steps)],
                           capture_output=True, text=True, timeout=120, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
@@ -83,6 +87,7 @@ def test_the_driver_is_told_each_time_the_face_is_to_be_drawn_more_or_less_often
     screen = ran(paced=True)
     assert screen["told"] == [["a window", screen["window"]],
                               ["listening", "", 2],             # the wake phrase
+                              *THE_BUBBLES_COME,
                               ["thinking", "settings", 1],      # a page opened while she thinks
                               ["thinking", "", 2],              # and closed
                               ["speaking", "", 1]]              # her first sentence sounds
@@ -94,9 +99,20 @@ def test_while_the_face_is_turned_it_is_drawn_at_every_refresh_whatever_she_is_d
                                     ["tts.started"], ["tts.sentence", {"text": "The plumber is Dev Okafor."}],
                                     ["a finger turns the face"], ["and is lifted"]])
     assert screen["told"][1:] == [["listening", "", 2],
+                                  *THE_BUBBLES_COME,
                                   ["thinking", "", 1],          # the finger has the ring
                                   ["thinking", "", 2],          # and has let it go
                                   ["speaking", "", 1]]          # at every refresh as it is: nothing to tell
+
+
+def test_while_the_conversation_moves_it_is_drawn_at_every_refresh_though_she_listens_or_thinks():
+    """The user at the puck, 1 January: "As for text bubbles, the dynamic growing and scrolling is choppy". His
+    bubble gets its words and hers comes in under it while she listens and thinks, which is when the face is drawn
+    at every second refresh: a bubble that grows over 350 ms was drawn ten times on its way. Now it is at every
+    refresh from the moment a turn changes until the bubbles have come to rest (`flowing` in Face.qml), and at
+    every second one again after, for as long as she thinks."""
+    screen = ran(paced=True, steps=A_QUESTION_ASKED)
+    assert screen["told"][1:] == [["listening", "", 2], *THE_BUBBLES_COME]
 
 
 def test_where_the_window_is_not_the_x_servers_no_driver_is_asked():

@@ -203,6 +203,7 @@ def seen(tmp_path_factory) -> dict:
         ["wait", 1000], ["look", "refused"],
         ["bring", "Europe/Berlin"], ["wait", 300], ["tap", OF_THE_ROW + "Europe/Berlin"], ["wait", 1600], ["look", "set"],
         ["tap", "zone"], ["wait", 800], ["look", "the regions after"],
+        ["bring", "America"], ["wait", 300], ["look", "the americas brought"],
         ["bring", "Europe"], ["wait", 300], ["look", "europe brought"], ["tap", OF_THE_ROW + "Europe"], ["wait", 500], ["look", "europe after"],
         ["tap", "back"], ["wait", 400], ["tap", "back"], ["wait", 800], ["look", "back on general"],
         ["tap", "back"], ["wait", 800], ["tap", "back"], ["wait", 800], ["look", "on the face"],
@@ -287,8 +288,13 @@ def test_when_the_zone_is_set_general_is_back_with_it_on_its_row_and_the_clock_o
 def test_opened_again_the_page_marks_the_new_zone_and_its_region_opens_where_it_is(seen):
     regions, brought, europe = seen["the regions after"], seen["europe brought"], seen["europe after"]
     assert regions["standing"] in ("Berlin  ·  UTC+1", "Berlin  ·  UTC+2")
-    assert ["Europe", "", "check", 1.0] in regions["rows"] + brought["rows"]
-    assert ["Americas", "", "chevron-right", 1.0] in regions["rows"] + brought["rows"]
+    # The list is where the marked row is when the page is opened, as the page says of itself. (Until 1 January a
+    # page was seen whole in the moment it was opened, before it had been given what it lists now, and this list
+    # was at its top with the mark out of sight: a page comes in over frames since, "the face goes from one thing
+    # to the next", and has its rows when it is first seen.)
+    assert ["Europe", "", "check", 1.0] in regions["rows"]
+    assert ["Europe", "", "check", 1.0] in brought["rows"]
+    assert ["Americas", "", "chevron-right", 1.0] in seen["the americas brought"]["rows"], "where the board was: not marked any more"
     assert ["Berlin", europe["standing"].split("  ·  ")[1], "check", 1.0] in europe["rows"]
     assert europe["at"] > 0, "the list is where Berlin is, not at its top"
 

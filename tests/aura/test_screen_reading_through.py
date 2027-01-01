@@ -22,13 +22,21 @@ sys.path.insert(0, str(REPO / "aura"))
 
 from llm import reads                                                           # noqa: E402
 from screen import face as of_the_face                                          # noqa: E402
-from screen.face import READING_STOPS_WITHIN_S, Face, as_the_page_says          # noqa: E402
+from screen.face import (READ_SAID_WITHIN_S, READ_STAYS_AT_MOST_S, READING_STOPS_WITHIN_S, Face,    # noqa: E402
+                         as_the_page_says)
 
 STOP = ("reading.stop", {})
 # As the reader says them. One conversation of 23 parts, as the Orin NX read it on 17 December: 324 s
 # were worked out, and it took 364.
 BEGINS = {"documents": 1, "parts": 23, "left_s": 324.0, "quiet": False}
-NOTHING = {"reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False}
+NOTHING = {"reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False,
+           "readOver": False}
+# A reading that came to its end, and one she was told to stop.
+READ = {"documents": 1, "stopped": False, "quiet": False, "took_s": 364.0}
+STOPPED = {"documents": 0, "stopped": True, "quiet": False, "took_s": 40.0}
+# What the face says when she has read them through, until she has said so.
+OVER = {"reading": True, "readSays": "I've read your document", "readyIn": "Ready", "readFar": 1.0, "readLater": "",
+        "readEnding": False, "readOver": True}
 
 
 class Told:
@@ -73,7 +81,7 @@ def test_until_she_reads_the_face_says_nothing_of_it_and_a_tap_asks_for_nothing(
 def test_when_a_reading_begins_the_face_says_what_she_reads_and_about_when_she_is_ready(told):
     assert told.on("reading.begin", **BEGINS).reads == {
         "reading": True, "readSays": "Reading your document", "readyIn": "Ready in about 5 minutes", "readFar": 0.0,
-        "readLater": "Read it later", "readEnding": False}
+        "readLater": "Read it later", "readEnding": False, "readOver": False}
     assert told.face.shows()["mode"] == "rest", "the face is at rest, and says it there"
 
 
@@ -116,10 +124,62 @@ def test_the_face_says_how_long_in_the_words_she_says_it_in():
         assert f"I'm r{shown['readSays'][1:]}. I'll be r{shown['readyIn'][1:]}." == reads.says(documents, BEGINS["left_s"], begins=True)
 
 
-def test_when_the_reading_is_over_the_face_is_as_it_was(told):
-    for ended in ({"documents": 1, "stopped": False, "quiet": False, "took_s": 364.0},
-                  {"documents": 0, "stopped": True, "quiet": False, "took_s": 40.0}):
-        assert told.on("reading.begin", **BEGINS).on("reading.end", **ended).reads == NOTHING
+def test_when_she_has_read_them_the_face_says_so_while_she_does_and_is_then_as_it_was(told):
+    """The user, 1 January, of the face at a reading's end: "screen flashed and went back to home screen". What
+    it said of the reading went in one frame as the reading ended, the clock grew, and her voice moved the ring
+    over the face at rest while she said that she had read it. Now the face says it with her, the ring whole,
+    and goes to the clock when she has said it."""
+    told.on("reading.begin", **BEGINS).on("reading.progress", **{**BEGINS, "done": 23})
+    assert told.on("reading.end", **READ).reads == OVER
+    told.on("tts.started")
+    assert told.reads == OVER and told.face.shows()["mode"] == "speaking"
+    told.on("tts.sentence", text="I've read your document.").on("tts.amplitude", level=0.7)
+    assert told.wait(READ_SAID_WITHIN_S + 2).reads == OVER, "it stays for as long as she takes to say it"
+    assert told.on("tts.finished").reads == NOTHING and told.face.shows()["mode"] == "rest"
+
+
+def test_the_face_says_that_she_has_read_them_in_the_words_she_says_it_in():
+    for documents in (1, 2):
+        told = Told().on("reading.begin", **{**BEGINS, "documents": documents}).on("reading.end", **{**READ, "documents": documents})
+        assert told.reads["readSays"] + "." == reads.has_read(documents)
+
+
+def test_she_may_have_begun_to_say_it_when_the_face_hears_that_the_reading_is_over(told):
+    """The app's parts hear of the end one after another, and the one that has her say so may come first."""
+    told.on("reading.begin", **BEGINS).on("tts.started")
+    assert told.on("reading.end", **READ).reads == OVER
+    assert told.wait(READ_SAID_WITHIN_S + 2).reads == OVER
+    assert told.on("tts.finished").reads == NOTHING
+
+
+def test_when_she_says_nothing_of_it_the_face_goes_to_the_clock_after_a_moment(told):
+    """She is muted, or nobody is to be spoken to: nothing is begun, and the face does not wait for it."""
+    told.on("reading.begin", **BEGINS).on("reading.end", **READ)
+    assert told.wait(READ_SAID_WITHIN_S - 0.2).reads == OVER
+    assert told.wait(0.4).reads == NOTHING
+
+
+def test_a_line_that_never_ends_does_not_keep_the_face_for_ever(told):
+    told.on("reading.begin", **BEGINS).on("reading.end", **READ).on("tts.started")
+    assert told.wait(READ_STAYS_AT_MOST_S - 1).reads == OVER
+    assert told.wait(2).reads == NOTHING
+
+
+def test_spoken_to_before_she_has_said_it_the_face_shows_that_and_not_the_reading_again(told):
+    told.on("reading.begin", **BEGINS).on("reading.end", **READ).on("tts.started")
+    told.on("listener.wake").on("listener.state", state="listening")
+    assert told.reads == NOTHING and told.face.shows()["mode"] == "listening"
+
+
+def test_one_she_was_told_to_stop_and_one_that_ends_under_a_conversation_leave_the_face_as_it_was(told):
+    assert told.on("reading.begin", **BEGINS).on("reading.end", **STOPPED).reads == NOTHING, "she has answered that"
+    told.on("reading.begin", **BEGINS).on("listener.wake").on("listener.state", state="listening")
+    assert told.on("reading.end", **READ).reads == NOTHING, "the conversation is on the face, and stays"
+
+
+def test_when_she_has_read_them_the_control_stops_nothing(told):
+    told.on("reading.begin", **BEGINS).on("reading.end", **READ)
+    assert told.tap().face.asks() == [] and told.reads == OVER
 
 
 def test_a_reading_while_she_is_asleep_after_she_was_told_to_stop_is_not_shown(told):

@@ -361,6 +361,7 @@ class Screen(QObject):
         self._touched_at = 0.0
         self._root.turnedTo.connect(self._turned)
         self._root.turningChanged.connect(self._paced)
+        self._root.flowingChanged.connect(self._paced)
         self._root.darknessChanged.connect(self._light)         # at the frame in which the black is whole
 
         self._heard.connect(self._on_event)
@@ -516,8 +517,11 @@ class Screen(QObject):
     def _paced(self) -> None:
         """Tell the driver when the face is to be drawn more or less often
         than it is: as often as what she is doing asks for, and at every
-        refresh while the face is turned, which is seen in every frame."""
-        every = 1 if self._root.property("turning") else self._drawn_every
+        refresh while the face is turned, which is seen in every frame, and
+        while the conversation moves (a bubble comes in or grows, and the
+        list follows it: `flowing` in Face.qml), which is seen to go by
+        steps at every second one."""
+        every = 1 if self._root.property("turning") or self._root.property("flowing") else self._drawn_every
         if self._pace and every != self._paced_for:
             self._paced_for = every
             self._pace.every(every)

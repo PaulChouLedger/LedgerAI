@@ -211,7 +211,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
                                "seek": "", "sought": "", "found": 0, "foundSays": "",
-                               "reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False,
+                               "reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False, "readOver": False,
                                "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [],
                                "zoning": "", "zoneWhy": "", "offered": False,
                                "remembers": False, "keeping": True, "told": 0, "folder": "", "folderIs": "", "things": [],
@@ -1083,6 +1083,17 @@ def words(name):
     there = [item for item in on_the_face() if item.objectName() == name]
     return there[0].property("text") if there else None
 
+def said_on(page, name, item=None, within=False):
+    """The words of something on a page of the face, by the page's kind ("WifiPage"), seen or not."""
+    for child in QQuickItem.childItems(item or face):
+        inside = within or child.metaObject().className().startswith(page + "_QMLTYPE")
+        if inside and child.objectName() == name:
+            return child.property("text")
+        found = said_on(page, name, child, inside)
+        if found is not None:
+            return found
+    return None
+
 def reach(begins, rounding):
     """How far from the middle of the face the things whose names begin so reach, in the face's own
     measure (the window is half its size): the furthest point of their rounded corners."""
@@ -1129,8 +1140,9 @@ def take(steps):
         (folder / "street").write_text("".join(network + "\n" for network in about))
     elif what == "tap":
         tap(about[0])
-        # What the pages say at once, before the app has answered (a page that is coming is not yet seen).
-        result["as the tap ends"] = [words("standing"), face.findChild(QObject, "wifi").findChild(QObject, "detail").property("text")]
+        # What the pages say at once, before the app has answered. (A page that is coming is not yet seen: the
+        # Wi-Fi page comes over frames, also from the settings, so its line is read off it whether it is or not.)
+        result["as the tap ends"] = [said_on("WifiPage", "standing"), face.findChild(QObject, "wifi").findChild(QObject, "detail").property("text")]
     elif what == "type":
         type_it(about[0])
     elif what == "slide the room":               # the knob, from the left of the track to the right

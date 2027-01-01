@@ -105,6 +105,17 @@ def test_no_bubble_and_no_scroll_moves_a_bubbles_height_in_one_frame(frames):
     assert max(moves(frames)) <= 60
 
 
+def test_the_turns_above_do_not_jump_in_the_frame_a_new_bubble_comes(frames):
+    """The user at the puck, 1 January: "the dynamic growing and scrolling is choppy". The list had a gap of its own
+    between two rows, 24, which was there whole in the frame a row was added: every turn above went up by it in
+    that frame and then on, smoothly, by the new row's height. (The test over this one leaves out two frames with
+    a different number of bubbles, which is how it passed.) The gap is the row's own now and comes with it."""
+    jumps = [abs(next_one["bubbles"][0][0] - one["bubbles"][0][0]) for one, next_one in zip(frames, frames[1:])
+             if next_one["t"] - one["t"] <= 0.05 and len(next_one["bubbles"]) == len(one["bubbles"]) + 1 >= 3]
+    assert len(jumps) == 2, "her first answer under two turns... and his second question and her second answer under more"
+    assert max(jumps) <= 8
+
+
 def test_her_bubble_grows_to_the_whole_answer_and_the_list_follows_it(frames):
     last = frames[-1]
     assert len(last["bubbles"]) == 4, "his two questions and her two answers"

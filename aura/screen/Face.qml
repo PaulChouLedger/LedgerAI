@@ -61,8 +61,17 @@ Item {
         }
         while (turnsSaid.count > turns.length) turnsSaid.remove(turnsSaid.count - 1)
         if (turns.length === 0) conversation.follows = true
+        if (moving) flows.restart()
         if (conversation.follows) Qt.callLater(conversation.positionViewAtEnd)
     }
+    // The conversation moves: a bubble comes in or goes to a new size and the list follows it, for a third of a
+    // second after its words change, or a finger moves the list. screen.py has the face drawn at every refresh
+    // meanwhile, whatever she is doing (the user, 1 January: "the dynamic growing and scrolling is choppy").
+    // While she listens and thinks it is drawn at every second refresh otherwise (face.py, `drawn_every`), and
+    // that is when his bubble comes in, gets its words, and hers comes under it: fifteen pictures of a third
+    // of a second's movement in place of thirty.
+    readonly property bool flowing: flows.running || conversation.moving
+    Timer { id: flows; interval: 450 }
     // The index of the last turn of his, or of hers.
     function lastTurn(who) { for (let i = turns.length - 1; i >= 0; i--) if (turns[i].who === who) return i; return -1 }
     property real level: 0                   // how loud her voice is at this moment, 0 to 1
@@ -98,6 +107,33 @@ Item {
     // The page that is open over the face, or none: "settings", the five it opens ("general", "wifi",
     // "security", "memory", "power"), "report" and "zone" (which General opens), "files" and "sound".
     property string page: ""
+    // The page that is seen: the one that is open, and one that was closed until it has gone, as the face
+    // comes back under it. From one page to another the one gives way to the other. (The user, 1 January:
+    // "UI flashes when switching screens". Until then a page that was closed was gone in one frame and the
+    // face came up out of the black after it, and one page stood in another's place in one frame.)
+    property string pageSeen: ""
+    property string pageWas: ""              // the one before it, while it gives way
+    property string pageBefore: ""           // what `page` was before it was last changed
+    property real changed: 1                 // 0 to 1: how far the one has given way to the other
+    NumberAnimation { id: changing; target: face; property: "changed"; from: 0; to: 1; duration: 220 }
+    onPageChanged: {
+        const from = pageBefore
+        pageBefore = page
+        if (page === "") return              // closed: it is seen until it has gone
+        if (moving && from !== "" && from !== page && paging > 0.5) {
+            pageWas = from; pageSeen = page; changing.restart()
+        } else {
+            changing.stop(); pageWas = ""; pageSeen = page; changed = 1
+        }
+    }
+    // How much of a page is seen, by its name. The one that gives way stays longer than the other takes to
+    // come: drawn over it, the new one covers it, and two pages half there each are a face a fifth darker.
+    function pageShows(name) {
+        return name === pageSeen ? paging * changed : name === pageWas ? paging * (1 - changed * changed * changed) : 0
+    }
+    // What the files page shows, which it still shows while it goes: closed, the app has no view for it.
+    property string filesSeen: ""
+    onFilesChanged: if (files !== "") filesSeen = files
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the sound page
     // For the Security page (SecurityPage.qml says what each is); `prompt`, `denied` and `attempt` are also
     // what the lock says of the last thing said or typed while she is locked.
@@ -190,6 +226,7 @@ Item {
     property real readFar: 0                 // how far she is, 0 to 1: the ring is as far round
     property string readLater: ""            // what the control that has her stop says: "Read it later"
     property bool readEnding: false          // it was tapped, and she has not stopped yet
+    property bool readOver: false            // she has read them through, and the face says so while she does
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
@@ -344,7 +381,8 @@ Item {
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
     readonly property bool conversed: talking && turns.length > 0
     // She reads documents through, and the face is at rest: it says so where the clock is large otherwise.
-    readonly property bool readShown: reading && mode === "rest" && !paged
+    // When she has read them it says so while she does, and goes to the clock when she has said it.
+    readonly property bool readShown: reading && !paged && (mode === "rest" || (readOver && mode === "speaking"))
     // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
     property real starting: booting ? 1 : 0
     // 1 while she shuts down: the seconds in the clock's place.
@@ -386,6 +424,8 @@ Item {
     property real wake: userShown || auraShown || conversed ? 1 : 0
     // 1 while the face says that she reads documents through.
     property real reads: readShown ? 1 : 0
+    // The same for the ring, which goes from one thing it shows to the next at one pace (`hearing`, `saying`).
+    property real readRing: readShown ? 1 : 0
     // 1 while the clock is small and at the top: in a conversation, and while the face says that she reads.
     // One movement for both, so that the clock stays where it is when she is spoken to while she reads.
     property real small: userShown || auraShown || conversed || readShown ? 1 : 0
@@ -419,6 +459,7 @@ Item {
     Behavior on reads { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     Behavior on small { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     Behavior on track { enabled: face.moving; NumberAnimation { duration: 450 } }
+    Behavior on readRing { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on hearing { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on working { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on saying { enabled: face.moving; NumberAnimation { duration: 300 } }
@@ -469,8 +510,12 @@ Item {
             // words, which is a page that has stopped (the user's word, 16 December). While the face says
             // that she reads documents through it is as far round as she has read, still: it neither swells
             // nor does its glow breathe (the user, 31 December, with a film of the panel: "distortion from
-            // pulsating bar in the back", the glow's band outside the bar). It moves as she reads. In a finger's grip it
-            // is a little thicker and brighter, whatever she is doing: it has been taken hold of.
+            // pulsating bar in the back", the glow's band outside the bar). It moves as she reads. It is as still
+            // while she says that she has read them, with the face saying so: her voice does not move it then
+            // (the user, 1 January: at a reading's end the "screen flashed and went back to home screen"; the ring
+            // swelled with her voice over the face at rest, twice as bright as the page had been). Spoken to
+            // while she reads, it goes from the one to the other without growing dim between. In a finger's grip
+            // it is a little thicker and brighter, whatever she is doing: it has been taken hold of.
             Halo {
                 objectName: "ring"
                 anchors.centerIn: parent; size: 1134; turn: face.t * 30
@@ -479,15 +524,17 @@ Item {
                 visible: opacity > 0 && !(face.readRound && sweep < 1)
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
-                                        + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
-                                        + 5 * face.starting * face.pulse + face.reads * 5
+                                        + face.saying * (1 - face.readRing) * (5 + 16 * face.voice)
+                                        + (face.starting + face.going) * (5 + 8 * face.voice)
+                                        + 5 * face.starting * face.pulse + face.readRing * 5
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
-                glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
+                glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3
+                      + face.saying * (1 - face.readRing) * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.25 * face.starting * face.pulse
-                      + face.reads * 0.3
+                      + face.readRing * 0.3
                       + 0.45 * face.locks * face.opened + 0.3 * face.gripped
                 opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped,
-                                                 face.reads))
+                                                 Math.min(1, face.readRing + face.hearing + face.saying)))
                          * (1 - face.silenced) * face.came
                          * (face.readRound ? Math.min(1, sweep / 6) : 1)    // its last degrees fade as it runs back to nothing
             }
@@ -660,29 +707,67 @@ Item {
             // the time is large otherwise: what she reads, about when she is ready, as she says it aloud, and
             // a control that has her stop and read them when she is next asleep. How far she is, the ring
             // says. Spoken to, the conversation is here in its place, and this again when it has gone.
+            // When she has read them it says so, as she does, and its control goes; when she has said it, it
+            // goes and the clock grows, in one movement. Its words are there until it has gone: the app has
+            // none for it from the moment the reading is over, and they went in one frame, over a control left
+            // with its moon alone. Words that change while it is seen go and the new ones come, in a third of
+            // a second.
             Item {
+                id: readingSays
                 objectName: "reading"
                 anchors.fill: parent
-                visible: opacity > 0.01; opacity: face.reads
+                // Faint for the first half of the way: the clock is large over where the words are until then.
+                visible: opacity > 0.01; opacity: face.reads * face.reads
                 enabled: face.readShown && !face.dark
+                property string says: ""
+                property string ready: ""
+                property string later: ""
+                property string saysNext: ""
+                property string readyNext: ""
+                property real worded: 1              // 0 while its words change
+                readonly property string laterNow: face.readEnding ? "Stopping" : face.readLater
+                onLaterNowChanged: if (laterNow !== "") later = laterNow
+                function told() {
+                    if (face.readSays !== "") saysNext = face.readSays
+                    if (face.readyIn !== "") readyNext = face.readyIn
+                    if (saysNext === says && readyNext === ready) return
+                    if (face.moving && face.reads > 0.5 && (says !== "" || ready !== "")) {
+                        if (!turnsOver.running) turnsOver.start()
+                    } else {
+                        turnsOver.stop(); says = saysNext; ready = readyNext; worded = 1
+                    }
+                }
+                Connections {
+                    target: face
+                    function onReadSaysChanged() { readingSays.told() }
+                    function onReadyInChanged() { readingSays.told() }
+                }
+                SequentialAnimation {
+                    id: turnsOver
+                    NumberAnimation { target: readingSays; property: "worded"; to: 0; duration: 130 }
+                    ScriptAction { script: { readingSays.says = readingSays.saysNext; readingSays.ready = readingSays.readyNext } }
+                    NumberAnimation { target: readingSays; property: "worded"; to: 1; duration: 200 }
+                }
                 Type {
                     objectName: "reads"
                     anchors.horizontalCenter: parent.horizontalCenter; y: 352 + 40 * (1 - face.reads)
-                    text: face.readSays; size: Look.body; color: Look.dim
+                    text: readingSays.says; size: Look.body; color: Look.dim; opacity: readingSays.worded
                 }
                 Type {
                     objectName: "ready in"
                     anchors.horizontalCenter: parent.horizontalCenter; y: 408 + 40 * (1 - face.reads)
-                    text: face.readyIn; size: Look.title; weight: Look.strong
+                    text: readingSays.ready; size: Look.title; weight: Look.strong; opacity: readingSays.worded
                 }
                 GlassRow {
                     objectName: "later"
-                    visible: face.reads > 0.01
+                    property real offered: face.reading && !face.readOver ? 1 : 0       // (it does not come back as the words go)
+                    Behavior on offered { enabled: face.moving; NumberAnimation { duration: 250 } }
+                    visible: face.reads > 0.01 && offered > 0.01
                     anchors.horizontalCenter: parent.horizontalCenter; y: 540 + 40 * (1 - face.reads)
                     width: 440; height: 100
-                    enabled: !face.readEnding
-                    opacity: face.readEnding ? 0.6 : 1
-                    backdrop: backdrop; icon: "moon"; label: face.readEnding ? "Stopping" : face.readLater
+                    enabled: face.reading && !face.readEnding && !face.readOver
+                    opacity: (readingSays.later === "Stopping" ? 0.6 : 1) * offered
+                    backdrop: backdrop; icon: "moon"; label: readingSays.later
                     onTapped: face.readLaterTapped()
                 }
             }
@@ -725,7 +810,8 @@ Item {
             Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
             enabled: face.conversed
             clip: true
-            spacing: face.between
+            // (No spacing of the list's: a row has its gap over itself, and it comes with the row. The list's own
+            // was there whole in the frame a row was added, and every turn above went up by it in that frame.)
             boundsBehavior: Flickable.StopAtBounds
             // Every row stays made while the conversation lasts: a row scrolled out of the cache is destroyed
             // with its glass, and made again when a finger brings it back.
@@ -739,7 +825,7 @@ Item {
             readonly property real cutAbove: {
                 contentHeight
                 const row = itemAt(0, contentY + 1)
-                return row !== null && row.y < contentY - 1 ? row.y + row.height - contentY : 0
+                return row !== null && row.y + row.gap < contentY - 1 ? row.y + row.height - contentY : 0
             }
             onMovementStarted: { follows = false; face.touched() }
             onMovementEnded: follows = atYEnd
@@ -755,10 +841,12 @@ Item {
                 property real come: face.moving ? 0 : 1
                 Behavior on come { enabled: face.moving; NumberAnimation { duration: 350; easing.type: Easing.InOutCubic } }
                 Component.onCompleted: come = 1
-                width: conversation.width; height: bubble.height * come
+                readonly property real gap: index > 0 ? face.between * come : 0
+                width: conversation.width; height: gap + bubble.height * come
                 opacity: come
                 SpeechBubble {
                     id: bubble
+                    y: turn.gap
                     eases: face.moving
                     objectName: turn.index === face.lastTurn(turn.who) ? (turn.who === "user" ? "heard" : "answer") : "before"
                     backdrop: conversation.behind; pale: turn.who === "user"; t: face.t
@@ -820,10 +908,11 @@ Item {
                 onTapped: face.settingsTapped()
             }
         }
-        // A page comes in as the face goes, and is gone at once when it is closed. It takes a tap only once it
-        // has arrived: until then a finger on it does nothing, and the back control is not hit where mute was.
+        // A page comes in as the face goes, and goes as the face comes back (`pageSeen`). It takes a tap only
+        // once it has arrived: until then a finger on it does nothing, and the back control is not hit where
+        // mute was.
         SettingsPage {
-            visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("settings")
             enabled: opacity > 0.99
             backdrop: backdrop; network: face.network; looking: face.looking; radio: face.radio
             update: face.update; finish: face.finish; lock: face.lock
@@ -838,7 +927,7 @@ Item {
         }
         GeneralPage {
             id: general
-            visible: opacity > 0.01; opacity: face.page === "general" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("general")
             enabled: opacity > 0.99
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
             updateSays: face.updateSays; finish: face.finish; user: face.user; whose: face.whose
@@ -858,7 +947,7 @@ Item {
             onTouched: face.touched()
         }
         ZonePage {
-            visible: opacity > 0.01; opacity: face.page === "zone" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("zone")
             enabled: opacity > 0.99
             backdrop: backdrop; zoneIs: face.zoneIs; zoneOffset: face.zoneOffset
             seek: face.seek; sought: face.sought; found: face.found; foundSays: face.foundSays
@@ -875,7 +964,7 @@ Item {
             onTouched: face.touched()
         }
         SecurityPage {
-            visible: opacity > 0.01; opacity: face.page === "security" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("security")
             enabled: opacity > 0.99
             backdrop: backdrop; lock: face.lock; unlocks: face.unlocks; coded: face.coded; voiced: face.voiced
             phase: face.securing; proves: face.proves; prompt: face.prompt; refused: face.denied; attempt: face.attempt
@@ -891,7 +980,7 @@ Item {
             onTouched: face.touched()
         }
         PowerPage {
-            visible: opacity > 0.01; opacity: face.page === "power" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("power")
             enabled: opacity > 0.99
             backdrop: backdrop
             onSleepTapped: face.sleepTapped()
@@ -901,7 +990,7 @@ Item {
             onBackTapped: face.backTapped()
         }
         TroublePage {
-            visible: opacity > 0.01; opacity: face.page === "trouble" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("trouble")
             enabled: opacity > 0.99
             backdrop: backdrop
             title: face.trouble; says: face.troubleSays
@@ -909,7 +998,7 @@ Item {
             onBackTapped: face.backTapped()
         }
         MemoryPage {
-            visible: opacity > 0.01; opacity: face.page === "memory" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("memory")
             enabled: opacity > 0.99
             backdrop: backdrop; keeping: face.keeping; told: face.told
             folder: face.folder; folderIs: face.folderIs; things: face.things
@@ -924,7 +1013,7 @@ Item {
             onTouched: face.touched()
         }
         ResetPage {
-            visible: opacity > 0.01; opacity: face.page === "reset" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("reset")
             enabled: opacity > 0.99
             backdrop: backdrop
             onEraseHeld: face.eraseHeld()
@@ -932,7 +1021,7 @@ Item {
             onTouched: face.touched()
         }
         SoundPage {
-            visible: opacity > 0.01; opacity: face.page === "sound" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("sound")
             enabled: opacity > 0.99
             backdrop: backdrop; volume: face.volume
             onVolumeMoved: (level) => face.volumeMoved(level)
@@ -940,7 +1029,7 @@ Item {
         }
         ReportPage {
             id: reporting
-            visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("report")
             enabled: opacity > 0.99
             backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
             begun: face.begun; own: face.own
@@ -955,7 +1044,7 @@ Item {
         }
         WifiPage {
             id: wifi
-            visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("wifi")
             enabled: opacity > 0.99
             backdrop: backdrop
             networks: face.networks; network: face.network; address: face.address; looking: face.looking
@@ -973,7 +1062,7 @@ Item {
             onTouched: face.touched()
         }
         PortalPage {
-            visible: opacity > 0.01; opacity: face.page === "portal" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("portal")
             enabled: opacity > 0.99
             backdrop: backdrop; url: face.portal; shown: face.page === "portal"
             onLoaded: face.portalLoaded()
@@ -981,9 +1070,9 @@ Item {
             onTouched: face.touched()
         }
         FilesPage {
-            visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
+            visible: opacity > 0.01; opacity: face.pageShows("files")
             enabled: opacity > 0.99
-            backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
+            backdrop: backdrop; view: face.filesSeen; way: face.way; where: face.where; qr: face.qr; code: face.code
             reveal: face.room
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
             within: face.within; putOff: face.putOff; readNow: face.readNow; removing: face.removing; summary: face.summary

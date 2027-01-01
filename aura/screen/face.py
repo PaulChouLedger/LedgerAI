@@ -442,6 +442,17 @@ NOT_FORGOTTEN = "Not forgotten"
 # longest took ten seconds (17 December). When she has said nothing after this long, the control is there
 # to be tapped again.
 READING_STOPS_WITHIN_S = 20.0
+# She has read them through, and says so: the face says it with her, where it said that she reads, and
+# goes to the clock when she has said it (the user, 1 January, of the face at a reading's end: "screen
+# flashed and went back to home screen"; until then the words went in one frame, the clock grew, and the
+# ring swelled with her voice over the face at rest, twice as bright as the page had been). She begins
+# to say it as the reading ends. When nothing is begun after the first of these she says nothing (she
+# is muted, or was told to be quiet), and the face goes then; the second is the longest it stays.
+READ_SAID_WITHIN_S = 1.0
+# (The app's parts hear of the reading's end one after another, and she may have begun to say it when
+# the face hears of the end: a line begun no longer ago than this is that one.)
+READ_SAID_JUST_NOW_S = 0.5
+READ_STAYS_AT_MOST_S = 12.0
 NOT_CHANGED = "Not changed"
 # The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
 # zone of none of these is not listed (the names of before, "US/Central", and "Etc/GMT+6", which is six
@@ -713,6 +724,9 @@ class Face:
         self._keep_by = 0.0         # when the switch goes back to that
         self.reading = False        # she reads documents through, and answers nothing meanwhile
         self.read_ending = False    # she was told to stop, at the face, and has not said that she has
+        self.read_over = False      # she has read them through, and the face says so until she has said it
+        self._read_over_by = 0.0    # when it goes to the clock at the latest
+        self._line_begun_at = -60.0     # when she last began to say something that is no answer
         self._read_documents = 0    # how many she reads through
         self._read_far = 0.0        # how far she is, 0 to 1
         self._read_left = 0.0       # the seconds it will still take, as the app last said,
@@ -775,9 +789,12 @@ class Face:
                 "within": self.within, "putOff": self.put_off, "readNow": self.read_now, "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
                 "filesSay": self._says_of_the_documents(),
-                "reading": self.reading, "readSays": reading(self._read_documents) if self.reading else "",
-                "readyIn": "Ready " + in_about(self._read_left - (self._now() - self._read_said_at)) if self.reading else "",
-                "readFar": round(self._read_far, 3) if self.reading else 0.0,
+                "reading": self.reading or self.read_over, "readOver": self.read_over,
+                "readSays": has_read(self._read_documents) if self.read_over
+                            else reading(self._read_documents) if self.reading else "",
+                "readyIn": READY if self.read_over
+                           else "Ready " + in_about(self._read_left - (self._now() - self._read_said_at)) if self.reading else "",
+                "readFar": 1.0 if self.read_over else round(self._read_far, 3) if self.reading else 0.0,
                 "readLater": ("Read it later" if self._read_documents == 1 else "Read them later") if self.reading else "",
                 "readEnding": self.read_ending,
                 "summary": self.summary,
@@ -843,6 +860,8 @@ class Face:
             self._kept_before = None
         if self.read_ending and self._now() >= self._read_ends_by:
             self.read_ending = False                                 # she said nothing: it can be tapped again
+        if self.read_over and self._now() >= self._read_over_by:
+            self.read_over = False                                   # she said nothing of it: the clock
         if self._owner_before is not None and self._now() >= self._owner_by:
             if self.owner_only != self._owner_before:                # the lock said nothing: the switch goes back
                 self.owner_only, self.owner_why = self._owner_before, NOT_CHANGED
@@ -1996,6 +2015,11 @@ class Face:
             self._read_far = max(0.0, min(1.0, int(said.get("done") or 0) / (parts + self._read_documents))) if parts > 0 else 0.0
             self._read_left, self._read_said_at = float(said.get("left_s") or 0.0), self._now()
         elif event == "reading.end":
+            # Read through, and she says so next: the face says it too until she has (READ_SAID_WITHIN_S).
+            # Not one she was told to stop, which she has answered, and not one that nothing was shown of.
+            says_it = self.mode == "speaking" and not self._answers and self._now() - self._line_begun_at < READ_SAID_JUST_NOW_S
+            self.read_over = self.reading and not said.get("stopped") and not said.get("quiet") and (self.mode == "rest" or says_it)
+            self._read_over_by = self._now() + (READ_STAYS_AT_MOST_S if says_it else READ_SAID_WITHIN_S)
             self.reading = self.read_ending = False
         elif event == "digest.ready":
             # A summary report of the documents has been written (the user, 19 December: she says that it
@@ -2256,7 +2280,10 @@ class Face:
             if self.mode == "thinking" and not self._sounding:
                 self._settle()      # nothing came of it
         elif event == "tts.started":
+            if self.read_over:
+                self._read_over_by = self._now() + READ_STAYS_AT_MOST_S      # until she has said it
             if not self._answers:
+                self._line_begun_at = self._now()
                 # Not an answer: a recorded line, her greeting, the reply to
                 # a command. It is said and not shown, and what an earlier
                 # conversation left on the face goes.
@@ -2281,6 +2308,10 @@ class Face:
                     self.answer, self._phrased = "", False
             elif self.mode in ("thinking", "speaking"):
                 self._settle()
+            self.read_over = False      # said: the clock
+        # That she has read them is said at rest and while she says so, and gives way to anything else.
+        if self.read_over and self.mode not in ("rest", "speaking"):
+            self.read_over = False
 
     def _starting(self, event: str, said: dict) -> None:
         """While she starts nothing is heard and nothing is asked: the face
@@ -2484,6 +2515,14 @@ def read_first(documents) -> str:
 def reading(documents: int) -> str:
     """What the face says she is reading through, as she says it herself."""
     return "Reading your document" if documents == 1 else "Reading your documents"
+
+
+def has_read(documents: int) -> str:
+    """What the face says when she has read them through, while she says so."""
+    return "I've read your document" if documents == 1 else "I've read your documents"
+
+
+READY = "Ready"     # and under it, where it said when she would be
 
 
 def in_about(left_s: float) -> str:
