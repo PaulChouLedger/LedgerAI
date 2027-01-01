@@ -125,6 +125,7 @@ up its own password box, and "/" sends it to /pair.
     /upload/kept  how much Aura has of a file whose upload did not end (?sha256=);
                 /upload with sha256= and from= sends the rest (_Handler._upload_part)
     /reading/go_on  the reading through that was left until she is asleep begins now
+    /chat       the conversation, spoken and typed: GET ?after=AT what changed, POST a typed line (Chat)
     /leave      ends this browser's stay ("Sign out" on the page)
     /stay       whether the browser that asks is let in, and for how many
                 seconds more if nothing is done; needs nothing, and is not
@@ -248,6 +249,14 @@ TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 # goes on from where it stopped. A part is kept a day after it was last written to, and a reset takes it.
 PART_PREFIX = TEMP_PREFIX + "part-"
 PART_KEPT_S = 24 * 3600
+# The conversation as the dashboard's Chat tab is given it (Chat): the turns of this run of the app, in memory
+# only, the last CHAT_TURNS_KEPT of them. A typed line is CHAT_LINE_CHARS at the most, and one that nothing
+# has been said of for CHAT_WAITS_S is over, as not answered.
+CHAT_TURNS_KEPT = 200
+CHAT_LINE_CHARS = 2000
+CHAT_WAITS_S = 120
+CHAT_NOT_ANSWERED = "Aura did not answer."
+CHAT_ANSWERING = "She is answering. Send it when she is done."
 SHA256_GIVEN = re.compile(r"[0-9a-f]{64}")
 
 # How often the page asks what became of the documents while one of them is
@@ -2847,6 +2856,137 @@ class Parts:
                 pass
 
 
+class Chat:
+    """The conversation, spoken and typed, as the dashboard's Chat tab is given it (GET /chat), and the typed
+    lines it sends (POST /chat). What is said is kept here only, in memory, for this run of the app: it is
+    never written to the log or to a file.
+
+    A typed line is said on the bus as "chat.typed" (id, text), for the conversation (dialog/, Aura
+    Latency/quality's), which answers it in text only. What is heard of any turn:
+
+        "llm.started"   text [, typed]       a question is given to her: a spoken one, or the typed
+        "chat.started"  id, text             line `typed`/`id` when it is one
+        "llm.sentence"  text                 a sentence of the answer
+        "chat.sentence" text
+        "llm.finished"                       the answer is over
+        "chat.finished"
+        "chat.refused"  id, why              the typed line `id` is not answered, and why (locked,
+                                             muted, asleep, reading, ...), in words the page shows
+
+    Each turn: {"n", "by": "spoken"|"typed", "asked", "answer": [sentences], "done", "refused"}. Each
+    change has a number (`at`), so a page asks only for what changed since it last asked."""
+
+    def __init__(self, now: Callable[[], float] = time.monotonic, waits_s: float = CHAT_WAITS_S) -> None:
+        self._now = now
+        self._waits_s = waits_s
+        self._lock = threading.Lock()
+        self._turns: list[dict] = []
+        self._at = 0
+        self._current: dict | None = None
+        self._heard: dict[str, Callable] = {}
+
+    def listen(self) -> None:
+        self._heard = {
+            "llm.started": lambda text="", typed=None, **_said: self._started(text, typed),
+            "chat.started": lambda text="", id=None, **_said: self._started(text, id),
+            "llm.sentence": lambda text="", **_said: self._sentence(text),
+            "chat.sentence": lambda text="", **_said: self._sentence(text),
+            "llm.finished": lambda **_said: self._finished(),
+            "chat.finished": lambda **_said: self._finished(),
+            "chat.refused": lambda id=None, why="", **_said: self._refused(id, why),
+        }
+        for event, heard in self._heard.items():
+            bus.on(event, heard)
+
+    def close(self) -> None:
+        for event, heard in self._heard.items():
+            bus.off(event, heard)
+        self._heard = {}
+
+    def _changed(self, turn: dict) -> None:
+        self._at += 1
+        turn["at"] = self._at
+        turn["since"] = self._now()
+
+    def _turn(self, by: str, asked: str) -> dict:
+        turn = {"n": (self._turns[-1]["n"] + 1) if self._turns else 1, "by": by, "asked": asked,
+                "answer": [], "done": False, "refused": ""}
+        self._turns.append(turn)
+        del self._turns[:-CHAT_TURNS_KEPT]
+        self._changed(turn)
+        return turn
+
+    def _typed(self, n) -> dict | None:
+        return next((turn for turn in self._turns if turn["n"] == n and turn["by"] == "typed"), None)
+
+    def _started(self, text: str, typed) -> None:
+        with self._lock:
+            turn = self._typed(typed) if typed is not None else None
+            if turn is None and typed is None:
+                # The typed line given to her without its number: the one that waits, when it is its words.
+                last = self._turns[-1] if self._turns else None
+                if last and last["by"] == "typed" and not last["done"] and last["asked"] == str(text or ""):
+                    turn = last
+            if turn is None:
+                turn = self._turn("spoken", str(text or ""))
+            self._current = turn
+            self._changed(turn)
+
+    def _sentence(self, text: str) -> None:
+        with self._lock:
+            turn = self._current
+            if turn is None or turn["done"] or not text:
+                return
+            turn["answer"].append(str(text))
+            self._changed(turn)
+
+    def _finished(self) -> None:
+        with self._lock:
+            turn, self._current = self._current, None
+            if turn is not None and not turn["done"]:
+                turn["done"] = True
+                self._changed(turn)
+
+    def _refused(self, n, why: str) -> None:
+        with self._lock:
+            turn = self._typed(n)
+            if turn is None or turn["done"]:
+                return
+            turn["done"], turn["refused"] = True, str(why or CHAT_NOT_ANSWERED)
+            if self._current is turn:
+                self._current = None
+            self._changed(turn)
+
+    def _over_by_now(self) -> None:
+        """A turn nothing has been said of for CHAT_WAITS_S is over: the page is not left waiting for ever."""
+        for turn in self._turns:
+            if not turn["done"] and self._now() - turn["since"] >= self._waits_s:
+                turn["done"] = True
+                if not turn["answer"]:
+                    turn["refused"] = CHAT_NOT_ANSWERED
+                if self._current is turn:
+                    self._current = None
+                self._changed(turn)
+
+    def typed(self, text: str) -> tuple[int, dict]:
+        """A line typed on the dashboard: passed on to her, one at a time."""
+        with self._lock:
+            self._over_by_now()
+            if any(not turn["done"] for turn in self._turns):
+                return 409, {"error": CHAT_ANSWERING}
+            turn = self._turn("typed", text)
+        bus.emit("chat.typed", id=turn["n"], text=text)
+        return 200, {"n": turn["n"], "at": turn["at"]}
+
+    def since(self, at: int) -> dict:
+        """The turns that changed after `at`, and the number to ask with next."""
+        with self._lock:
+            self._over_by_now()
+            changed = [{key: turn[key] for key in ("n", "by", "asked", "answer", "done", "refused")}
+                       for turn in self._turns if turn["at"] > at]
+            return {"turns": changed, "at": self._at}
+
+
 class Drops:
     """What came from each phone or computer, one line in the log for each drop when it is over: the
     uploads from one address with less than DROP_ENDS_S between them."""
@@ -2938,6 +3078,7 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.contents = Contents(input_dir)
         self.drops = Drops()
         self.parts = Parts(temp_dir)
+        self.chat = Chat()
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
@@ -3115,6 +3256,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/digests":
             self._json(200, self._digests(), NOT_KEPT)
             return
+        if path == "/chat":
+            self._chat_since(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
+            return
         if path == "/digests/one":
             self._digest(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
             return
@@ -3153,6 +3297,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/reading/go_on":
             self._go_on_reading()
+            return
+        if url.path == "/chat":
+            self._chat_typed()
             return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
@@ -3267,6 +3414,35 @@ class _Handler(BaseHTTPRequestHandler):
             return
         part = self.server.temp_dir / f"{PART_PREFIX}{sha256}"
         self._json(200, {"bytes": part.stat().st_size if part.exists() else 0})
+
+    def _chat_since(self, after: str) -> None:
+        """GET /chat?after=AT: the turns that changed since the page last asked (Chat.since). Locked: none."""
+        if not after.isdigit():
+            self._json(400, {"error": "bad after"})
+            return
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"})
+            return
+        self._json(200, self.server.chat.since(int(after)), NOT_KEPT)
+
+    def _chat_typed(self) -> None:
+        """POST /chat {"text": "..."}: a line typed on the dashboard, passed on to her (Chat.typed). What she
+        says of it, a refusal too, the page is given by GET /chat. Nothing of the words goes to the log."""
+        given, problem = self._read_json(CHAT_LINE_CHARS * 4 + 1024)
+        if problem:
+            self._json(*problem)
+            return
+        text = given.get("text") if isinstance(given, dict) else None
+        if not isinstance(text, str) or not text.strip() or len(text) > CHAT_LINE_CHARS:
+            self._json(400, {"error": "bad line"})
+            return
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"})
+            return
+        code, answer = self.server.chat.typed(text.strip())
+        if code == 200:
+            print(f"[upload] A line typed on the dashboard was passed on to her (turn {answer['n']})")
+        self._json(code, answer, NOT_KEPT)
 
     def _go_on_reading(self) -> None:
         """The reading through of the documents she was told to leave until she is asleep begins again now
@@ -3960,6 +4136,7 @@ def start(listing: Callable[[], list], settings) -> None:
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR,
                           tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
                           listing, settings, pairing)
+    server.chat.listen()
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
     open_named_ports(server)
     announcer = LocalName(own_address)
@@ -3992,7 +4169,7 @@ def open_named_ports(server: UploadServer) -> None:
         try:
             extra = UploadServer(("0.0.0.0", named), server.password, server.input_dir, server.temp_dir,
                                  server.tls, server.listing, server.settings, server.pairing)
-            extra.contents, extra.drops, extra.parts = server.contents, server.drops, server.parts
+            extra.contents, extra.drops, extra.parts, extra.chat = server.contents, server.drops, server.parts, server.chat
         except OSError as error:
             print(f"[upload] Port {named} is not open ({error}); a name with no port does not reach the page there")
             continue
