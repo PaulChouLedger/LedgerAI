@@ -114,3 +114,60 @@ def asks_one_simple_thing(said: str) -> bool:
     asked = _ONE_THING.match(said)
     return bool(asked and said.count("?") <= 1 and len(said.split()) <= SIMPLE_AT_MOST
                 and not _TO_THINK_ABOUT.search(re.sub(r"^.*?\b(can|could|will|would) you (please )?tell me\b", "", said, flags=re.IGNORECASE)))
+
+
+# Told to go on with what she has just said, and nothing of what that is: to say more of it ("Let's go into a little
+# more detail."), to take the order she proposed, to begin, or to choose for him. The Orin NX, 1 January: after the
+# summary of a document each of these was taken as something new to think through with him. She was given nothing
+# of the document, said the same order of steps again and asked which to begin with, four times. What says what to begin
+# with ("Start with the hive frames.") is searched for by that, and is none of these.
+_GO_LEADS = (r"\W*(?:(?:ok|okay|yes|yeah|yep|sure|so|and|well|alright|all right|right|great|good|perfect|please|just|then|now|aura|go ahead)\b\W*)*"
+             r"(?:(?:can|could|would|will) (?:you|we) (?:please |just )?|let's |let us |we (?:can|could|should) |i(?:'d| would) like (?:you |us )?to "
+             r"|i want (?:you |us )?to |how about (?:you|we) |why don't (?:you|we) |you (?:can|could|should) )?(?:please |just |now )*")
+_ONE = r"(?: (?:one|step|part|thing|topic|point|item))?"
+_ORDER = r"(?:order|sequence|plan|steps|way)"
+_SHE_SAID = r"(?:(?: that| which)? you(?:'ve| have|'d)?(?: just)? (?:proposed?|mentioned|suggest(?:ed)?|said|recommend(?:ed)?|gave|given|described|listed|laid out|outlined|have))"
+_GOES_FURTHER = re.compile("^" + _GO_LEADS + "(?:" + "|".join([
+    r"(?:(?:go|get|dive|dig)(?: on)? |(?:tell|give|show) me |explain |describe |cover |take )?(?:(?:it|that|this|them|those|these) )?(?:in ?to |in |with )?"
+    r"(?:(?:a |some )?(?:little |bit |lot )?(?:bit )?|some |any )(?:more|greater|further) (?:details?|depth)(?: (?:on|about|of) (?:it|that|this|them|those|these))?",
+    r"(?:go|dive|dig)(?: (?:a )?(?:little|bit)(?: bit)?)? deeper(?: into (?:it|that|this))?",
+    r"(?:elaborate|expand)(?: (?:on|upon) (?:it|that|this|them))?",
+    rf"in (?:the |that |your )(?:same )?{_ORDER}{_SHE_SAID}", rf"(?:go|do it|do them|take (?:it|them)|start|begin|proceed|continue|follow|stick)(?: on)? ?(?:in |with |by |to )?(?:the |that |your |this )(?:same )?{_ORDER}{_SHE_SAID}?",
+    r"(?:start|begin|go|proceed|continue)(?: on)?(?: with| from| at)? (?:whatever|whichever|what|wherever|where|the one|the part)" + _ONE +
+    r" you(?:'d| would)? (?:recommend|suggest|think(?: is| are)?(?: best| right)?|like|prefer|want|propose)",
+    r"(?:you )(?:choose|pick|decide)(?: for me)?", r"(?:it's |it is )?(?:your (?:choice|call|pick)|up to you)",
+    r"(?:start|begin|get started)", r"(?:start|begin) (?:with |at |from )?(?:the )?(?:first|top|beginning|start)" + _ONE,
+    r"(?:(?:do|take|go (?:on )?(?:to|with)|move on to|on to|continue with) )?(?:the )?(?:first|next) (?:one|step|part|thing|topic|point|item)",
+]) + r")(?:\W+(?:please|then|now|for me|first|aura|thanks|thank you))*\W*$", re.IGNORECASE)
+
+
+def tells_her_to_go_on(said: str) -> bool:
+    """Whether `said` tells her to go on with what she has just said, and nothing else ("Go in the order you proposed.")."""
+    return bool(_GOES_FURTHER.match(said.replace("\u2019", "'").strip()))
+
+
+def wants_it_in_more_detail(said: str) -> bool:
+    """Whether what tells her to go on asks for more of the same thing ("Go into more detail."), not for what comes next."""
+    return bool(re.search(r"\b(?:details?|depth|deeper|elaborate|expand)\b", said, re.IGNORECASE))
+
+
+# The things an answer names one after another: what stands between its commas and its "and", without what leads in.
+_LEADS_TO_THEM = re.compile(r"^.*\b(?:cover(?:s|ing)?|includ(?:es?|ing)|contain(?:s|ing)?|review(?:s|ing)?|address(?:es|ing)?|(?:start|begin)(?:s|ning|ing)?(?: with| by)?"
+                            r"|along with|alongside|such as|(?:information|details?|summar(?:y|ies)|overview) (?:on|of|about))\b", re.IGNORECASE)
+_THEN = re.compile(r"^\W*(?:(?:and|then|also|finally|next|first|second|third|followed by|as well as|plus|it|we|i|you|move to|look at|the|an?|its|some"
+                   r"|specific|upcoming|related to)\b\W*)+", re.IGNORECASE)
+NAMED_AT_LEAST, NAMED_WORDS = 3, 9
+
+
+def named_in_order(answer: str) -> list:
+    """What `answer` names one after another, in its order ("hive frames", "winter feeding", "smoker rules"), when that
+    is NAMED_AT_LEAST things or more; else []. The sentences that ask something are left out."""
+    named: list = []
+    for sentence in re.split(r"(?<=[.!?])\s+", answer):
+        if sentence.endswith("?"):
+            continue
+        for part in re.split(r"[,;:]|\b(?:and|then|followed by|as well as|alongside|along with)\b", sentence.rstrip(".!")):
+            part = _THEN.sub("", _LEADS_TO_THEM.sub("", part.strip()) or part.strip()).strip()
+            if part and len(part.split()) <= NAMED_WORDS and len(part) > 3 and part.lower() not in [one.lower() for one in named]:
+                named.append(part)
+    return named if len(named) >= NAMED_AT_LEAST else []

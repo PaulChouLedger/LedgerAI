@@ -21,7 +21,7 @@ from typing import Callable, Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
-from llm.said import ends_the_conversation, only_thanks
+from llm.said import ends_the_conversation, named_in_order, only_thanks, tells_her_to_go_on, wants_it_in_more_detail
 from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
 from llm.told import is_on as keeps_what_is_said
 from ingest.api import Exchange, Thread, rests_on, where
@@ -1164,6 +1164,28 @@ ONLY_WHAT_IS_NEW = ("[I have heard your answers above, and I am asking only for 
                     "not in other words either, and do not sum it up. If something that matters for what we are talking about is "
                     "left, begin with that and say nothing more. If nothing is left, your whole answer is: \"There's nothing else "
                     "to add.\"]")
+# Told to go on with what she has just said (llm/said.py, tells_her_to_go_on), when the conversation is about one
+# document: GOES_FURTHER passages of it, the closest to her last two answers, since what was said names nothing to
+# search for; and GO_ON_NOTE. It is then no remark and nothing to think through with him, whose note has her sketch
+# steps and ask which to begin with: on the Orin NX on 1 January she did so again each time he told her to begin.
+# In a conversation about no document, or about several, the note alone. GOES_FURTHER 0: weighed as any question, with no note.
+GOES_FURTHER = 6
+GO_ON_NOTE = ("[I am telling you to go on, and I leave it to you where. Do it now: if you have proposed steps or an order, take the first of them "
+              "that you have not worked through in your answers above, and tell me what there is to say of it; if not, tell me more of what you "
+              "said last, with what you have not told me. Three or four sentences. Do not say the steps, the order, the summary or anything else "
+              "of your answers above again, and "
+              "do not ask me which to begin with.]")
+# ... and where the answer before he first told her so named things one after another (named_in_order: a summary
+# that says what a document covers), the code keeps the place: each time he tells her to go on she is given the
+# passages closest to the next of them, and told which it is. Left to find her place she began with
+# the same first step three times, or said the order again (the test puck, 1 January). Asked for more detail before any was
+# taken up, she is given the best passage of each. GO_ON_TO None: GO_ON_NOTE alone.
+GO_ON_TO = ("[I am telling you to go on. Of what you named, tell me now about this one: \"{thing}\". Say what my document says of it, its "
+            "main points with what they mean, in three or four sentences. Begin with the thing itself, say nothing of the other things or of "
+            "their order, and ask me nothing.]")
+MORE_DETAIL = ("[I am asking for more detail on what you said last. Say what my document says of the two or three most important things in it: "
+               "for each a fact or an explanation that you have not told me. Four sentences at the most. Propose no steps and no order, do not say the "
+               "summary again, and ask me nothing.]")
 # ... and the first time he asks for more on a section she was given whole, this: with a word of there being nothing she
 # took it at once, in five conversations of six, with its licence and its pay never spoken of.
 WHAT_ELSE_OF_IT = ("[I have heard your answers above, and I am asking only for what is not in them. Look through the section for a part "
@@ -1728,6 +1750,7 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
             else f"{ONLY_THANKS}\n\n{prompt}" if ONLY_THANKS and only_thanks(prompt)
+            else f"{prompt}\n\n{GO_ON_NOTE}" if GOES_FURTHER and turn_history and tells_her_to_go_on(prompt)
             else (f"{prompt}\n\n{THINKS_NOTE}" if THINKS_NOTE_AFTER else f"{THINKS_NOTE}\n\n{prompt}") if thinks and THINKS_NOTE
             else f"{NOT_READ_YET or NO_PASSAGES}\n\n{prompt}" if first_without and NO_PASSAGES and (NOTE_FOR is None
                                                                                          or re.search(NOTE_FOR, prompt, re.IGNORECASE)
@@ -1822,6 +1845,7 @@ class LLMEngine:
         # Why the search was not sure of what it last found, or "" when it was (`find`); and the
         # passages the model was given for the last reply, once that was settled (`_gives`).
         self.not_sure = ""
+        self._gone_through: set = set() # the passages her answers rested on when she was told to go on (_further)
         self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
         self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
         self.as_heard: list = []        # what of the last question was heard a sound off, and how the documents write it (AS_WRITTEN)
@@ -2861,9 +2885,17 @@ class LLMEngine:
         # (what was said of it in an earlier conversation does not take the section's place, unless it is asked for:
         # the second time he talked his contract through, the clause was not given for "Anything else?", and the invoices were)
         section = [] if worked_out or of_earlier and asks_back(prompt, earlier) else self._the_section(prompt, earlier, found)
+        go_on = GO_ON_NOTE
+        goes_further = bool(GOES_FURTHER and turn_history and tells_her_to_go_on(prompt))
         if section:
             found, self.not_sure, self.thinks_with = section, "", False
             of_earlier, self.of_earlier = "", 0
+        elif goes_further:
+            self.not_sure, self.thinks_with = "", False
+            further, go_on = ([], GO_ON_NOTE) if worked_out else self._further(prompt, turn_history)
+            if further:
+                found = further
+                of_earlier, self.of_earlier = "", 0
         elif ASKS_WHAT_ELSE_IT_SAYS.search(prompt) and WHAT_ELSE_ON_IT.search(prompt) and ASKS_WHAT_ELSE.search(prompt):
             found = self._of_the_one_document(found)
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
@@ -3018,6 +3050,7 @@ class LLMEngine:
                 currency = CURRENCY_SOURCE
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages, common), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, currency, counted, broad, no_such_time, its_month,
+                                                                 go_on if goes_further and passages else "",
                                                                  goes_on_from, judge, by_record, (CLAUSE_NOTE_AFTER if only_new else CLAUSE_NOTE.replace("{thoughts}", CLAUSE_THOUGHTS if ASKS_HER_THOUGHTS.search(prompt) else "")) if section else "", only_new) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
@@ -3176,6 +3209,52 @@ class LLMEngine:
               + (f", and {len(read_then)} passage(s) that were read then" if read_then else "")
               + (", and nothing of the documents" if instead else ""))
         return EARLIER_ARE.format(exchanges="\n".join(as_said_then(one) for one in exchanges)), read_then, instead
+
+    def _further(self, said: str, turn_history: list) -> tuple:
+        """The passages `said`, which tells her to go on, is given of the one document the conversation is about, and the
+        note that comes with them: those closest to the next thing she named (GO_ON_TO), the best for each of them when he
+        asks for more detail before any was taken up (MORE_DETAIL), or else those closest to her last two answers, without
+        those her answers rested on when she was told to go on before (GO_ON_NOTE). None when it is about no document, or
+        several, or something else was spoken of since."""
+        subject = self._thread.subject if FOLLOWS_THE_SUBJECT else None
+        files = tuple(file for file in subject.files if file != about.LIST_FILE) if subject is not None and not self._thread.aside else ()
+        if len(files) != 1:
+            return [], GO_ON_NOTE
+
+        def closest(to: str, most: int) -> list:
+            return self._search.of_a_side(to, files, False, [], most)
+
+        turns = [(turn_history[at]["content"], turn_history[at + 1]["content"]) for at in range(0, len(turn_history) - 1, 2)]
+        told: list = []             # what he told her to go on with, since the answer that named the things
+        while turns and tells_her_to_go_on(turns[-1][0]):
+            told.append(turns.pop()[0])
+        detail = wants_it_in_more_detail(said)
+        named = named_in_order(turns[-1][1]) if GO_ON_TO is not None and turns else []
+        taken_up = sum(not wants_it_in_more_detail(one) for one in told)
+        at = taken_up - 1 if detail else taken_up
+        found: list = []
+        if named and at < 0:
+            for thing in named[:GOES_FURTHER]:
+                found += [passage for passage in closest(thing, 1) if passage not in found]
+            note, what = MORE_DETAIL, "the best for each thing she named"
+        elif named and at < len(named):
+            found, note, what = closest(named[at], GOES_FURTHER - 2), GO_ON_TO.format(thing=named[at]), f"thing {at + 1} of the {len(named)} she named"
+        if not found:
+            if not told:
+                self._gone_through = set()
+            else:
+                self._gone_through |= set(subject.passages)
+            gone = set() if detail else self._gone_through
+            hers = [turn["content"] for turn in turn_history if turn["role"] == "assistant"][-2:]
+            near = [[passage for passage in closest(answer, GOES_FURTHER + len(gone)) if passage.id not in gone] for answer in reversed(hers)]
+            for place in range(GOES_FURTHER):
+                for some in near:
+                    if place < len(some) and some[place] not in found:
+                        found.append(some[place])
+            found, note, what = found[:GOES_FURTHER], GO_ON_NOTE, "the closest to what she said last"
+        if found:           # (not what the thing is: it is of his document)
+            print(f"[llm_engine] She is told to go on: {len(found)} passage(s) of the document the conversation is about, {what}")
+        return found, note
 
     def _the_section(self, said: str, earlier: list, found: list[Found]) -> list[Found]:
         """All of the section `said` names by its title, or, when it asks what else there is or for advice on it, of the one

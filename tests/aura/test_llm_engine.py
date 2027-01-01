@@ -4311,3 +4311,84 @@ def test_a_long_sentence_written_for_one_document_is_not_written_again_for_anoth
         "\n\nFrom b.pdf:\nThe boiler was paid in June. ... Yes.")
     monkeypatch.setattr(rule, "SAID_ONCE_FROM", None)
     assert rule._as_passages(given).count(caution) == 2
+
+
+# --- Told to go on -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("said, goes", [
+    ("Let's go into a little more detail.", True), ("Let's go in the order you proposed.", True),
+    ("Let's go in the order you've mentioned.", True), ("Just start with whatever you recommend.", True),
+    ("Could you elaborate on that?", True), ("Start with the first one.", True), ("You choose.", True), ("Next step.", True),
+    ("Okay, go ahead, start with the hive frames.", False), ("Let's make a plan.", False), ("Your plan.", False),
+    ("Let's go into more detail on the warranty.", False), ("What is the next step for the roof?", False),
+    ("The order you proposed is wrong.", False), ("When does it start?", False), ("Start a timer.", False)])
+def test_what_tells_her_to_go_on_and_says_nothing_of_with_what(rule, said, goes):
+    assert rule.tells_her_to_go_on(said) == goes
+
+
+def a_guide_talked_of(rule, *subject_files):
+    from ingest.memory.thread import Subject
+    engine = engine_with(rule, Model(), {"Let's go in the order you proposed.": []})
+    turns = [{"role": "user", "content": "Summarize the guide."}, {"role": "assistant", "content": "It is about maps and keys."}]
+    engine._search.found = engine._search.found | {"Summarize the guide. Let's go in the order you proposed.": []}
+    of_it = [of_a_document(f"Of maps, {n}.", "guide.md", 0.5) for n in range(8)]
+    engine._search.of_sides = {(("guide.md",), False): of_it}
+    engine._thread.keep_to([])
+    engine._thread.subject = Subject(subject_files, (), ["Summarize the guide."])
+    engine._thread.keep_to = lambda earlier: None
+    return engine, turns, of_it
+
+
+def test_told_to_go_on_about_a_document_she_is_given_it_and_told_not_to_ask_where_to_begin(rule, capsys):
+    """The Orin NX, 1 January: given nothing, she said the same order of steps four times and asked which to begin with."""
+    engine, turns, of_it = a_guide_talked_of(rule, "guide.md")
+    list(engine.reply("Let's go in the order you proposed.", turns))
+    assert engine.gave == of_it[:rule.GOES_FURTHER]
+    assert "It is about maps and keys." in [asked[0] for asked in engine._search.asked_sides], "searched for by what she said last"
+    asked = last_of(engine._llm.asked[-1][0])
+    assert rule.GO_ON_NOTE in asked and rule.THINKS_AID not in asked and rule.THINKS_NOTE not in asked
+    assert "She is told to go on: 6 passage(s)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("files", [(), ("guide.md", "other.md")])
+def test_told_to_go_on_about_no_one_document_she_has_the_note_alone(rule, files):
+    engine, turns, _ = a_guide_talked_of(rule, *files)
+    list(engine.reply("Let's go in the order you proposed.", turns))
+    assert engine.gave == []
+    asked = last_of(engine._llm.asked[-1][0])
+    assert asked.endswith(rule.GO_ON_NOTE) and rule.THINKS_NOTE not in asked
+
+
+def test_told_to_go_on_again_she_is_given_what_she_has_not_worked_through(rule):
+    """The test puck, 1 January: given the same passages, she worked the same first step through three times."""
+    from ingest.memory.thread import Subject
+    engine, turns, of_it = a_guide_talked_of(rule, "guide.md")
+    for number, passage in enumerate(of_it, 1):
+        object.__setattr__(passage, "id", number)
+    engine._thread.subject = Subject(("guide.md",), (1, 2), ["Summarize the guide."])
+    turns += [{"role": "user", "content": "You choose."}, {"role": "assistant", "content": "Maps come first."}]
+    assert [one.id for one in engine._further("Next step.", turns)[0]] == [3, 4, 5, 6, 7, 8]
+    assert [one.id for one in engine._further("Go into more detail.", turns)[0]] == [1, 2, 3, 4, 5, 6], "more of the same"
+
+
+def test_each_time_he_tells_her_to_go_on_she_is_given_the_next_thing_she_named(rule, capsys):
+    """The test puck, 1 January: left to find her place, she worked through the same first step three times."""
+    engine, turns, _ = a_guide_talked_of(rule, "guide.md")
+    turns[1]["content"] = "This guide covers basic skills like lighting a smoker, winter feeding, and hive rules."
+    at = {"Let's go into more detail.": rule.MORE_DETAIL}
+    for said, thing in [("Let's go in the order you proposed.", "basic skills like lighting a smoker"), ("Next step.", "winter feeding"),
+                        ("Go into more detail.", "winter feeding"), ("You choose.", "hive rules")]:
+        at[said] = rule.GO_ON_TO.format(thing=thing)
+    for said, note in at.items():
+        found, given = engine._further(said, turns)
+        assert found and given == note, said
+        turns += [{"role": "user", "content": said}, {"role": "assistant", "content": "It is so."}]
+    assert engine._further("Next step.", turns)[1] == rule.GO_ON_NOTE, "all of them have been taken up"
+    assert "smoker" not in capsys.readouterr().out, "what is in his document is not in the log"
+
+
+def test_what_is_named_in_order_is_taken_out_of_an_answer(rule):
+    assert rule.named_in_order("The guide is a 20-week course for beginners covering basic skills like lighting a smoker, winter feeding, "
+                               "and hive rules alongside a summary of an upcoming honey fair in Alder Bay.") == [
+        "basic skills like lighting a smoker", "winter feeding", "hive rules", "honey fair in Alder Bay"]
+    assert rule.named_in_order("It is due on the first of May.") == []
