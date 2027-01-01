@@ -37,7 +37,9 @@ ERASED = ("input", "embeddings", "voice_profiles", "passcode.json", "lock.json",
           # What he told her of himself, a file a section (llm/told.py): his, and erased.
           "told",
           # The summary reports she wrote of his documents (llm/digest.py): what the documents say.
-          "digests")
+          "digests",
+          # The browsers let in to the dashboard's chat by her passcode (device/upload.py, ChatStays).
+          "chat_stays.json", "chat_stays.json.new")
 LEFT = ("app_settings.json", "upload_cert.pem", "upload_key.pem", "update_url", "kept_sounds", "voicelines")
 # After it: what is left, and the folder the documents arrive in, with nothing in it.
 AFTER = sorted(LEFT + ("input",))
@@ -104,6 +106,8 @@ class Device:
         (data / "told" / "health.json").write_text(json.dumps([{"id": 1, "said": THEIRS, "line": THEIRS}]))
         (data / "digests" / "2026-12-20_0114").mkdir(parents=True)
         (data / "digests" / "2026-12-20_0114" / "digest.json").write_text(json.dumps({"sections": [{"text": THEIRS}]}))
+        (data / "chat_stays.json").write_text(json.dumps({"0" * 64: {"since": 1, "used": 1, "mark": "ab"}}))
+        (data / "chat_stays.json.new").write_text("{}")
         # The device's
         (data / "upload_cert.pem").write_text("the device's certificate")
         (data / "upload_key.pem").write_text("the device's key")
@@ -313,7 +317,7 @@ def test_the_log_says_how_much_and_no_name(device, capsys):
     a = device()
     a.module.erase(a.data, a.settings)
     said = capsys.readouterr().out
-    assert "[reset] Erased: 23 things in data/ (4 documents among them, and what opens her last) and 9 settings" in said
+    assert "[reset] Erased: 25 things in data/ (4 documents among them, and what opens her last) and 9 settings" in said
     for theirs in (NAME, "Elena", "boiler", "passport", "kitchen", CODE):
         assert theirs not in said
 

@@ -3001,6 +3001,15 @@ class Chat:
             return {"turns": changed, "at": self._at}
 
 
+class NoPasscode:
+    """A device without the lock: no passcode, so nobody is let in to the chat by one."""
+
+    wrong = 0
+
+    def is_set(self) -> bool:
+        return False
+
+
 class ChatStays:
     """The browsers let in to the chat by her passcode: each token's hash, when it was let in and last used,
     and the passcode it was let in by (its salt), kept in CHAT_STAYS_FILE for the app's account alone."""
@@ -3067,6 +3076,11 @@ class ChatStays:
         with self._lock:
             if self._stays.pop(self._hash(token), None) is not None:
                 self._write()
+
+    def forget_all(self) -> int:
+        with self._lock:
+            forgotten, self._stays = len(self._stays), {}
+        return forgotten
 
 
 def chat_token_given(header: str) -> str:
@@ -3181,11 +3195,8 @@ class UploadServer(socketserver.ThreadingTCPServer):
         # The phones and computers that were let in, and the key and the code that let one in.
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
         # Her passcode, which lets a browser in to the chat: the lock's own (boot/passcode.py), so a wrong one
-        # typed here counts with the ones typed at the screen.
-        if passcode is None:
-            from boot.passcode import Passcode
-            passcode = Passcode(temp_dir / "passcode.json")
-        self.passcode = passcode
+        # typed here counts with the ones typed at the screen. Without a lock there is none to let in by.
+        self.passcode = passcode or NoPasscode()
         self.chat_stays = ChatStays(temp_dir / CHAT_STAYS_FILE.name, passcode)
         # The summary reports she writes of the documents (llm/digest.py), in the data folder.
         self.digests = digest.Digests(digest.folder(temp_dir))
@@ -4299,6 +4310,9 @@ def start(listing: Callable[[], list], settings, passcode=None) -> None:
                           tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
                           listing, settings, pairing, passcode)
     server.chat.listen()
+    # The reset erases data/chat_stays.json; what is in memory goes with it.
+    bus.on("reset.done", lambda **_said: print(f"[upload] A reset: every browser let in to the chat is forgotten "
+                                               f"({server.chat_stays.forget_all()})"))
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
     open_named_ports(server)
     announcer = LocalName(own_address)

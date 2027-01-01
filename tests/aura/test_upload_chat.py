@@ -271,3 +271,16 @@ def test_the_turns_kept_are_the_last_ones(chat, upload, monkeypatch):
         chat.bus.emit("llm.started", text=f"question {n}")
         chat.bus.emit("llm.finished")
     assert [turn["asked"] for turn in since(chat.server)["turns"]] == ["question 2", "question 3", "question 4"]
+
+
+def test_without_a_lock_nobody_is_let_in_by_a_passcode(chat, upload):
+    assert isinstance(chat.server.passcode, upload.NoPasscode)
+    status, _headers, body = request(chat.server, "POST", "/chat/pair", body=json.dumps({"passcode": "418205"}),
+                                     password=None, headers={**PAGE, "Host": "127.0.0.1"})
+    assert status == 409 and json.loads(body) == {"error": upload.CHAT_NO_PASSCODE}
+
+
+def test_a_reset_forgets_every_chat_stay(passcode, upload, tmp_path):
+    stays = upload.ChatStays(tmp_path / "stays.json", passcode)
+    token = stays.let_in()
+    assert stays.forget_all() == 1 and not stays.knows(token)
