@@ -284,3 +284,17 @@ def test_a_reset_forgets_every_chat_stay(passcode, upload, tmp_path):
     stays = upload.ChatStays(tmp_path / "stays.json", passcode)
     token = stays.let_in()
     assert stays.forget_all() == 1 and not stays.knows(token)
+
+
+def test_without_a_lock_a_chat_cookie_is_refused_and_not_a_failure(chat):
+    """Aura UI, 1 January: the stays were given the lock's passcode as it came, None without a lock, and a
+    request with a chat cookie failed on it. Here nothing of the server is replaced."""
+    import hashlib
+    token = "A" * 43     # a stay kept from when the device had its lock
+    chat.server.chat_stays._stays[hashlib.sha256(token.encode()).hexdigest()] = {"since": time.time(),
+                                                                               "used": time.time(), "mark": "ab"}
+    mine = {**PAGE, "Host": "127.0.0.1", "Cookie": "aura_chat=" + token}
+    assert request(chat.server, "GET", "/chat?after=0", password=None, headers=mine)[0] == 401
+    assert request(chat.server, "POST", "/chat", body=json.dumps({"text": "hi"}), password=None, headers=mine)[0] == 401
+    assert request(chat.server, "GET", "/", password=None, headers=mine)[0] in (302, 303)
+    assert chat.typed == []

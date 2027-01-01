@@ -3446,7 +3446,7 @@ class UploadServer(socketserver.ThreadingTCPServer):
         # Her passcode, which lets a browser in to the chat: the lock's own (boot/passcode.py), so a wrong one
         # typed here counts with the ones typed at the screen. Without a lock there is none to let in by.
         self.passcode = passcode or NoPasscode()
-        self.chat_stays = ChatStays(temp_dir / CHAT_STAYS_FILE.name, passcode)
+        self.chat_stays = ChatStays(temp_dir / CHAT_STAYS_FILE.name, self.passcode)
         # The summary reports she writes of the documents (llm/digest.py), in the data folder.
         self.digests = digest.Digests(digest.folder(temp_dir))
 
