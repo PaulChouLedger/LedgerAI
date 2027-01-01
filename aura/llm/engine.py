@@ -978,6 +978,11 @@ def _first_sentence(text: str) -> Optional[int]:
     return None
 
 
+def asks_back(said: str, earlier: list) -> bool:
+    """Whether `said`, asked after the questions in `earlier`, asks for an earlier conversation (ASKS_BACK)."""
+    return bool(ASKS_BACK.search(said)) and (not earlier or bool(A_TIME_BEFORE.search(said)))
+
+
 def in_parts(text: str) -> list[str]:
     """`text`, an answer of hers, in the parts it was given in (_next_to_give)."""
     parts: list = []
@@ -1150,13 +1155,21 @@ ONLY_WHAT_IS_NEW = ("[I have heard your answers above, and I am asking only for 
                     "not in other words either, and do not sum it up. If something that matters for what we are talking about is "
                     "left, begin with that and say nothing more. If nothing is left, your whole answer is: \"There's nothing else "
                     "to add.\"]")
+# ... and the first time he asks for more on a section she was given whole, this: with a word of there being nothing she
+# took it at once, in five conversations of six, with its licence and its pay never spoken of.
+WHAT_ELSE_OF_IT = ("[I have heard your answers above, and I am asking only for what is not in them. Look through the section for a part "
+                   "of it that you have not spoken of, and say what I should ask for or know about that part. One or two sentences, "
+                   "and nothing that you have said, not in other words either.]")
 # ... and asked what else a thing says or has in it ("Is there anything else on it?", "What else does the lease say?"), she
 # is told to look for it: with the note above she said of an invoice of which she had told the due date alone
 # that there was nothing else (the test puck, 31 December).
 ASKS_WHAT_ELSE_IT_SAYS = re.compile(r"\b(else|more|other\w*)\b.*\b(in|on|about|says?|said|has|have|contains?|covers?|mentions?)\b", re.IGNORECASE)
 WHAT_ELSE_IT_SAYS = ("[I have heard your answers above, and I am asking what else my documents say of this. Look through the passages for "
                      "what you have not told me, and say the two or three most useful things of that, and nothing that you have said. "
-                     "Only if they have nothing more of it at all, your whole answer is: \"There's nothing else to add.\"]")
+                     "{nothing}]")
+# ... which the first time has no word of there being nothing: she took it, with the whole invoice before her and
+# its due date alone told.
+NOTHING_MORE_OF_IT = "Only if they have nothing more of it at all, your whole answer is: \"There's nothing else to add.\""
 # ... and what she writes all the same that she has said before is not said again, and ends the answer: told so and
 # asked three times more, the 9B gave two sentences word for word three times (the test puck, 31 December, one
 # conversation of three). A piece is one she has said when the embedding model has it this close to one of her
@@ -1165,8 +1178,9 @@ WHAT_ELSE_IT_SAYS = ("[I have heard your answers above, and I am asking what els
 # conversations' what-else answers 11 come out so, every one said word for word or nearly, and none that is new;
 # what sums up in other words does not.
 # (Each is held to her answers' parts and to their whole sentences.)
-SAID_AGAIN = (0.9, 0.75, 0.8)
+SAID_AGAIN = (0.9, 0.75, 0.7)
 NOTHING_ELSE = "There's nothing else to add."
+GOES_ON_FROM_THE_LAST = re.compile(r"\W*(this|that|these|those|it|they|otherwise|because)\b", re.IGNORECASE)
 SAYS_NOTHING_ELSE = re.compile(r"\bnothing (else|more|further)( left)? to add\b", re.IGNORECASE)
 
 # Asked about a section by its title ("the intellectual property clause"), she is given all of that section and
@@ -1174,6 +1188,24 @@ SAYS_NOTHING_ELSE = re.compile(r"\bnothing (else|more|further)( left)? to add\b"
 # On the test puck of 31 December, asked so about a contract, she had one sentence of six of that section, beside
 # invoices, and the two that matter most were not among what she was given. 0: as any question.
 SECTION_UP_TO = 12
+
+# ... and with it she is told how to read a clause (a try: None, not told).
+CLAUSE_NOTE = ("[This is a section of my document, word for word. Say in plain words what it means for me. {thoughts}Keep each limit it "
+               "sets: say which things it covers, made when and for what, and never \"everything\" or \"every\" where it says only "
+               "some. Where it asks for somebody's permission or approval, say whose, and for what. Do not give your worry as its words.]")
+# ... and this in it when he asks what she thinks of it: told so always, she put a warning after every explanation.
+CLAUSE_THOUGHTS = "I ask for your thoughts too: say what you would watch out for. "
+ASKS_HER_THOUGHTS = re.compile(r"\b(thoughts?|think|opinion|concern\w*|worr\w+|fair|risk\w*|careful|watch out|advice|advise|should i)\b", re.IGNORECASE)
+# ... and, asked what else there is, this alone: with the whole of it she told the section over again in
+# place of what else he could ask for.
+CLAUSE_NOTE_AFTER = ("[Of the section say only what it says: not \"everything\" or \"every idea\" where it says only some, and "
+                     "whose permission it asks for.]")
+
+# What asks what else there is on a thing it only points at ("Is there anything else on it?") is given the
+# passages of the one document the last answer was read from: of an invoice she said the turnover that
+# stands in the firm's account of itself (the test puck, 31 December).
+WHAT_ELSE_ON_IT = re.compile(r"\b(in|on|to) (it|that|there|this)\b|\b(it|that|this) (says?|has|have|covers?|mentions?|contains?)\b"
+                             r"|\bdoes (it|that|this) (say|have|cover|mention|contain)\b", re.IGNORECASE)
 
 RECORD_BY_RECORD = ("[I am asking what my records establish. First the answer in a few words. Then what each record that "
                     "bears on it says, one short sentence each: name it by what it is, such as the agreement, the ledger or "
@@ -2814,9 +2846,14 @@ class LLMEngine:
             yield NOTHING_ELSE
             self._exchanged(prompt, NOTHING_ELSE, [])
             return
-        section = [] if worked_out or of_earlier else self._the_section(prompt, earlier, found)
+        # (what was said of it in an earlier conversation does not take the section's place, unless it is asked for:
+        # the second time he talked his contract through, the clause was not given for "Anything else?", and the invoices were)
+        section = [] if worked_out or of_earlier and asks_back(prompt, earlier) else self._the_section(prompt, earlier, found)
         if section:
             found, self.not_sure, self.thinks_with = section, "", False
+            of_earlier, self.of_earlier = "", 0
+        elif ASKS_WHAT_ELSE_IT_SAYS.search(prompt) and WHAT_ELSE_ON_IT.search(prompt) and ASKS_WHAT_ELSE.search(prompt):
+            found = self._of_the_one_document(found)
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
         of_himself = "" if ends_the_conversation(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
         limits = [] if ends_the_conversation(prompt) else told.limits(prompt)
@@ -2922,7 +2959,9 @@ class LLMEngine:
             by_record = OTHER_SIDE
             print("[llm_engine] She was told to say what points the other way")
         # ... and to say only what is new, when it asks for anything besides what she has said
-        only_new = (WHAT_ELSE_IT_SAYS if ASKS_WHAT_ELSE_IT_SAYS.search(prompt) else ONLY_WHAT_IS_NEW) if (ONLY_WHAT_IS_NEW is not None and of_documents and not broad and ASKS_WHAT_ELSE.search(prompt)
+        only_new = (self._what_else_it_says(earlier) if ASKS_WHAT_ELSE_IT_SAYS.search(prompt)
+                    else WHAT_ELSE_OF_IT if section and WHAT_ELSE_OF_IT and not any(ASKS_WHAT_ELSE.search(one) for one in earlier)
+                    else ONLY_WHAT_IS_NEW) if (ONLY_WHAT_IS_NEW is not None and of_documents and not broad and ASKS_WHAT_ELSE.search(prompt)
                                         and any(turn["role"] == "assistant" for turn in turn_history)) else ""
         if only_new:
             print("[llm_engine] She was told to say only what she has not said yet, or that there is nothing else")
@@ -2967,7 +3006,7 @@ class LLMEngine:
                 currency = CURRENCY_SOURCE
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages, common), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, currency, counted, broad, no_such_time, its_month,
-                                                                 goes_on_from, judge, by_record, only_new) if part),
+                                                                 goes_on_from, judge, by_record, (CLAUSE_NOTE_AFTER if only_new else CLAUSE_NOTE.replace("{thoughts}", CLAUSE_THOUGHTS if ASKS_HER_THOUGHTS.search(prompt) else "")) if section else "", only_new) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
@@ -2993,10 +3032,20 @@ class LLMEngine:
         writes = self._writes(messages, abort_event, timing, asked)
         hers = [part for turn in turn_history if turn["role"] == "assistant" for part in {*in_parts(turn["content"]),
                                                                                                           *re.split(r"(?<=[.!?])\s+", turn["content"])}] if only_new else []
+        # (the first time he asks for more, what she has said is left out and she goes on; after that it ends the answer)
+        goes_on, left_out = bool(hers) and not any(ASKS_WHAT_ELSE.search(one) for one in earlier), False
+        its_rest = False            # the sentence that is left out was given as far as a comma: its rest goes with it
         for sentence in writes:
+            if its_rest or left_out and GOES_ON_FROM_THE_LAST.match(sentence):
+                its_rest = its_rest and sentence.endswith((",", ";", ":"))
+                continue            # it says more of the sentence that was left out
             # (the rest of a sentence of which the first part is said is said too: she does not stop in the middle of one)
             in_the_middle = bool(written) and written[-1].endswith((",", ";", ":"))
             if hers and not in_the_middle and (self._search.said_before(sentence, hers, *SAID_AGAIN) or SAYS_NOTHING_ELSE.search(sentence)):
+                if goes_on and not SAYS_NOTHING_ELSE.search(sentence):
+                    print("[llm_engine] A sentence that she has said before is left out")
+                    left_out, its_rest = True, sentence.endswith((",", ";", ":"))
+                    continue
                 writes.close()
                 print("[llm_engine] What she has said before is not said again" + ("" if written else ", and there is nothing else"))
                 if not written:
@@ -3004,7 +3053,11 @@ class LLMEngine:
                     yield NOTHING_ELSE
                 break
             written.append(sentence)
+            left_out = False
             yield sentence
+        if left_out and not written:
+            written.append(NOTHING_ELSE)
+            yield NOTHING_ELSE
         if written:
             # ... and what was answered from a document's map is about that document, as what was read from its
             # passages is: on the Orin NX on 20 December "Does it mention who's the CEO in that paper?", asked after
@@ -3084,9 +3137,9 @@ class LLMEngine:
         self.of_earlier = 0
         if RECALLED is None or self._search is None or ends_the_conversation(said):
             return "", [], False
-        asks_back = bool(ASKS_BACK.search(said)) and (not earlier or bool(A_TIME_BEFORE.search(said)))
+        back = asks_back(said, earlier)
         try:
-            if asks_back:
+            if back:
                 self._embeds_talk()
                 sought = asked_back_for(said)
                 exchanges = (self._search.recalled(sought, RECALLED, RECALL_FROM) if sought
@@ -3099,28 +3152,31 @@ class LLMEngine:
             if not exchanges:
                 return "", [], False
             exchanges = sorted(exchanges, key=lambda one: one.id)       # as they were said
-            instead = asks_back and not sought
+            instead = back and not sought
             read_then = self._search.read_then(said, [passage for one in exchanges for passage in one.given], found,
-                                               RECALLED_PASSAGES) if asks_back and not instead else []
+                                               RECALLED_PASSAGES) if back and not instead else []
         except Exception as error:
             print(f"[llm_engine] Nothing of earlier conversations is given: {type(error).__name__}")
             return "", [], False
         self.of_earlier = len(exchanges)
         print(f"[llm_engine] Of earlier conversations she is given {len(exchanges)} exchange(s)"
-              + (", which were asked for" if asks_back else ", which are close to it")
+              + (", which were asked for" if back else ", which are close to it")
               + (f", and {len(read_then)} passage(s) that were read then" if read_then else "")
               + (", and nothing of the documents" if instead else ""))
         return EARLIER_ARE.format(exchanges="\n".join(as_said_then(one) for one in exchanges)), read_then, instead
 
     def _the_section(self, said: str, earlier: list, found: list[Found]) -> list[Found]:
-        """All of the section `said` names by its title, or, when it asks what else there is, of the one
+        """All of the section `said` names by its title, or, when it asks what else there is or for advice on it, of the one
         the last answer was given; else [] (SECTION_UP_TO)."""
         before, self._section = self._section, None
         if not SECTION_UP_TO:
             return []
         files = list(dict.fromkeys(passage.file for passage in found))
         its = self._search.section_named(said, files)
-        if its is None and before and earlier and earlier[-1] == before[2] and ASKS_WHAT_ELSE.search(said):
+        # (or what he should do about it: "What should I ask them to change?", asked after the clause was explained, is a
+        # thing to think through with him, was given nothing of the documents, and got terms that no contract has)
+        if its is None and before and earlier and earlier[-1] == before[2] and (
+                ASKS_WHAT_ELSE.search(said) or (self.asks_advice or self.thinks_with) and POINTS_BACK.search(A_TIME.sub(" ", said))):
             its = before[:2]
         passages = self._search.all_under(*its, said) if its else []
         if not 0 < len(passages) <= SECTION_UP_TO:
@@ -3128,6 +3184,24 @@ class LLMEngine:
         self._section = (*its, said)
         print(f"[llm_engine] It is about one section of a document: she is given all of it, {len(passages)} passage(s), and nothing else")
         return passages
+
+    @staticmethod
+    def _what_else_it_says(earlier: list) -> str:
+        """WHAT_ELSE_IT_SAYS; with its word for there being nothing more once he has asked what else before."""
+        before = any(ASKS_WHAT_ELSE.search(one) for one in earlier)
+        return WHAT_ELSE_IT_SAYS.format(nothing=NOTHING_MORE_OF_IT if before else "").replace(" ]", "]")
+
+    def _of_the_one_document(self, found: list[Found]) -> list[Found]:
+        """The passages of `found` that are of the one document the last answer was read from; all of
+        them when it was read from several or from none, or none of them is of it (WHAT_ELSE_ON_IT)."""
+        subject = self._thread.subject
+        if subject is None or self._thread.aside or len(set(subject.files)) != 1:
+            return found
+        its = [passage for passage in found if passage.file in subject.files]
+        if not its or len(its) == len(found):
+            return found
+        print(f"[llm_engine] It asks what else is on the document of the last answer: {len(its)} passage(s) of it, and nothing else")
+        return its
 
     def _that_fit(self, found: list[Found], with_the: Callable[[list], tuple]) -> tuple:
         """The prompt `with_the` makes of the passages `found`, and those of them it was made with:

@@ -604,16 +604,17 @@ class Search:
         return self._documents.scored(question, its) if its else []
 
     def said_before(self, sentence: str, before: list, as_close: float, close: float, share: float) -> bool:
-        """Whether `sentence` says again what one of `before` says: it is `as_close` to it or closer for the
-        embedding model, or `close` with this `share` of its words that say something in it."""
+        """Whether `sentence` says again what `before`, her sentences so far, say: it is `as_close` to one of them
+        or closer for the embedding model, or `close` to one with this `share` of its words that say something, and
+        of its figures, somewhere in them: two points of hers said again as one sentence are in two of them."""
         vectors = np.asarray(self._documents.embed([sentence, *before]))
         vectors = vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-9)
 
         def words(text: str) -> set:
-            return {word for word in re.findall(r"\w+", text.lower()) if len(word) > 3}
-        its = words(sentence)
-        return any(score >= as_close or score >= close and its and len(its & words(one)) >= share * len(its)
-                   for score, one in zip(vectors[1:] @ vectors[0], before))
+            return {word for word in re.findall(r"\w+", text.lower()) if len(word) > 3 or word.isdigit()}
+        its, hers = words(sentence), words(" ".join(before))
+        nearest = float((vectors[1:] @ vectors[0]).max())
+        return nearest >= as_close or nearest >= close and bool(its) and len(its & hers) >= share * len(its)
 
     def how_many_of(self, file: str) -> int:
         """How many passages the document `file` is in."""

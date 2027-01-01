@@ -923,6 +923,24 @@ def test_a_section_is_named_by_words_of_its_title(data, ingest, said, heading):
         assert "property of the company" in text and "irrevocable" in text and "Either may" not in text
 
 
+@pytest.mark.parametrize("sentence, said", [
+    ("You must disclose every idea and are not paid extra for inventions.", True),     # two points, each said in a sentence of its own
+    ("You must disclose every idea within thirty days of its date.", False),
+    ("You are not paid extra for inventions after 2031.", False),        # a figure she has not given
+    ("The licence covers data that was delivered.", False),
+])
+def test_two_points_said_again_as_one_sentence_are_said_before(data, sentence, said):
+    """The test puck, 31 December: what-else answers put earlier sentences together in new ones."""
+    from types import SimpleNamespace
+    search = search_of(data)
+    near = [[0.8, 0.6], [1.0, 0.0], [0.6, 0.8]]
+    search._documents = SimpleNamespace(embed=lambda texts: near[:len(texts)])
+    hers = ["You must disclose every idea to them.", "You are not paid extra for your inventions."]
+    assert search.said_before(sentence, hers, 0.97, 0.75, 0.8) == said
+    search._documents = SimpleNamespace(embed=lambda texts: [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]])
+    assert not search.said_before(sentence, hers, 0.97, 0.75, 0.8), "nothing near it"
+
+
 def test_it_has_every_call_the_engine_makes_on_the_search():
     """The engine's tests stand in for the search by these names (tests/aura/test_llm_engine.py)."""
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()

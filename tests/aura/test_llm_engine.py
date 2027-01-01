@@ -2603,12 +2603,105 @@ def test_asked_about_a_section_she_is_given_all_of_it_alone_and_again_when_asked
     turn = [{"role": "user", "content": first}, {"role": "assistant", "content": "Clause 1 is harsh."}]
     list(engine.reply("Anything else I should add?", list(turn)))
     assert engine.gave == section
-    assert rule.ONLY_WHAT_IS_NEW in last_of(engine._llm.asked[-1][0])
+    asked = last_of(engine._llm.asked[-1][0])
+    assert rule.WHAT_ELSE_OF_IT in asked and rule.CLAUSE_NOTE_AFTER in asked
+    assert rule.ONLY_WHAT_IS_NEW not in asked and rule.NOTHING_ELSE not in asked, "the first time she is not told that there may be nothing"
     assert capsys.readouterr().out.count("It is about one section of a document") == 2
     turn += [{"role": "user", "content": "What is on the ledger?"}, {"role": "assistant", "content": "Payments."}]
     list(engine.reply("What is on the ledger?", list(turn[:2])))
     list(engine.reply("Anything else?", list(turn)))
     assert engine.gave != section, "another question came between"
+
+
+def test_an_earlier_conversation_like_this_one_does_not_take_the_sections_place(rule):
+    """The test puck, 31 December: he talked his contract through a second time. What was said the first time was
+    close to "Anything else?", the clause was not given for it, and from there on she had the invoices again."""
+    from ingest.memory.keep import Exchange
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    section = [of_a_document(f"Clause {n} of the terms.", "Contract.docx", 0.5) for n in range(6)]
+    engine._search.sections = {("Contract.docx", "Payment Terms"): section}
+    turns = []
+    engine._search.earlier = [Exchange("2026-12-30T12:00:00", "Anything else?", "Ask for more time.", ())]
+    for said in ("What do you think of the payment terms clause?", "Anything else I should add?", "Anything else?", "What else?"):
+        list(engine.reply(said, list(turns)))
+        assert engine.gave == section, said
+        assert engine.of_earlier == 0 and "Ask for more time." not in last_of(engine._llm.asked[-1][0])
+        turns += [{"role": "user", "content": said}, {"role": "assistant", "content": f"An answer to: {said}"}]
+
+
+def test_what_was_said_of_a_section_the_last_time_is_given_when_it_is_asked_for(rule):
+    from ingest.memory.keep import Exchange
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.sections = {("Contract.docx", "Payment Terms"): [of_a_document("Clause 1.", "Contract.docx", 0.5)]}
+    engine._search.earlier = [Exchange("2026-12-30T12:00:00", "And the terms?", "Ask for more time.", ())]
+    list(engine.reply("What did you say last time about the payment terms clause?", []))
+    assert "Ask for more time." in last_of(engine._llm.asked[-1][0])
+
+
+@pytest.mark.parametrize("said, alone", [
+    ("Is there anything else on it?", True),            # the test puck, 31 December: an invoice
+    ("What else does it say?", True),
+    ("What else is on the statement?", False),          # names what it is asked of: the search finds that
+    ("What other records mention Alder?", False),
+    ("Anything else?", False),
+    ("How much is on it?", False),
+])
+def test_what_else_is_on_it_is_asked_of_the_document_of_the_last_answer_alone(rule, said, alone):
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    first = engine._search.found[0]
+    from ingest.memory.thread import Subject
+    engine._thread.keep_to([])
+    engine._thread.subject = Subject((first.file,), (first.id,), [A_TURN[0]["content"]])
+    list(engine.reply(said, list(A_TURN)))
+    assert ({passage.file for passage in engine.gave} == {first.file}) == alone
+
+
+@pytest.mark.parametrize("said, thoughts", [
+    ("What are your thoughts on the payment terms clause?", True),
+    ("I'm a little concerned about the payment terms clause.", True),
+    ("Explain the payment terms clause.", False),
+    ("What does the payment terms clause say?", False),
+])
+def test_with_a_section_she_is_told_to_keep_its_limits_and_to_warn_only_where_her_thoughts_are_asked_for(rule, said, thoughts):
+    """The test puck, 31 December: of a clause on work for the company she said that it owns "everything you create"."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.sections = {("Contract.docx", "Payment Terms"): [of_a_document("Clause 1.", "Contract.docx", 0.5)]}
+    list(engine.reply(said, []))
+    asked = last_of(engine._llm.asked[-1][0])
+    assert "Keep each limit it sets" in asked and "{" not in asked
+    assert (rule.CLAUSE_THOUGHTS in asked) == thoughts
+    list(engine.reply("How much was paid on the ledger?", []))
+    assert "Keep each limit it sets" not in last_of(engine._llm.asked[-1][0])
+
+
+def test_of_a_sentence_that_is_left_out_the_rest_is_not_said_either(rule, monkeypatch):
+    """The test puck, 31 December: an answer began with "and you need to know that the contract ..."."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    before = [A_TURN[0], {"role": "assistant", "content": "It counts one payment twice, and that is a risk."}]
+    monkeypatch.setattr(engine._search, "said_before", lambda sentence, hers, *_limits: "twice" in sentence)
+    monkeypatch.setattr(engine, "_writes", lambda *_a, **_k: (one for one in [
+        "It counts one payment twice,", "and you need to know that,", "which is a risk.", "The last page is unsigned."]))
+    assert list(engine.reply("Anything else?", before)) == ["The last page is unsigned."]
+
+
+def test_asked_more_a_second_time_what_she_has_said_ends_the_answer(rule):
+    engine = engine_with(rule, Model(["It counts one payment twice. ", "The last page is unsigned."]), a_ledger_and_others())
+    turns = A_TURN + [{"role": "user", "content": "Anything else?"}, {"role": "assistant", "content": "The date is missing."}]
+    assert list(engine.reply("What else?", turns)) == [rule.NOTHING_ELSE]
+
+
+def test_asked_what_to_do_about_a_section_she_is_given_it_again(rule):
+    """The test puck, 31 December: "What should I ask them to change?", after a clause was explained, was given nothing
+    of the documents, and answered with terms that the contract does not have."""
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    section = [of_a_document(f"Clause {n} of the terms.", "Contract.docx", 0.5) for n in range(6)]
+    engine._search.sections = {("Contract.docx", "Payment Terms"): section}
+    first = "Explain the payment terms clause."
+    turn = [{"role": "user", "content": first}, {"role": "assistant", "content": "You are paid late."}]
+    for said, its in (("What should I ask them to change?", True), ("What should I cook tonight?", False)):
+        list(engine.reply(first, []))
+        list(engine.reply(said, list(turn)))
+        assert (engine.gave == section) == its, said
 
 
 def test_a_section_that_is_too_long_is_searched_as_any_question(rule):
@@ -2641,7 +2734,9 @@ def test_asked_for_anything_else_she_is_told_to_say_only_what_is_new_or_that_the
 
 
 @pytest.mark.parametrize("writes, says", [
-    (["It counts one payment twice. ", "It is also unsigned."], ["There's nothing else to add."]),
+    (["It counts one payment twice. ", "The last page is unsigned."], ["The last page is unsigned."]),     # left out, and she goes on
+    (["It counts one payment twice. ", "This is a risk to you."], ["There's nothing else to add."]),       # ... with what was said of it
+    (["It counts one payment twice."], ["There's nothing else to add."]),
     (["It is also unsigned. ", "It counts one payment twice."], ["It is also unsigned."]),
     (["There is nothing else to add."], ["There's nothing else to add."]),
     (["It is also unsigned. ", "There is nothing else to add."], ["It is also unsigned."]),
@@ -2677,7 +2772,12 @@ def test_asked_what_else_a_thing_says_she_is_told_to_look_for_it(rule, said):
     engine = engine_with(rule, Model(), a_ledger_and_others())
     list(engine.reply(said, list(A_TURN)))
     asked = last_of(engine._llm.asked[-1][0])
-    assert rule.WHAT_ELSE_IT_SAYS in asked and rule.ONLY_WHAT_IS_NEW not in asked
+    its = rule.WHAT_ELSE_IT_SAYS.split("{")[0].strip()
+    assert its in asked and rule.ONLY_WHAT_IS_NEW not in asked and rule.NOTHING_ELSE not in asked
+    # ... and that there may be nothing more she is told once he has asked so before
+    list(engine.reply(said, A_TURN + [{"role": "user", "content": "What else does it say?"}, {"role": "assistant", "content": "It is unsigned."}]))
+    asked = last_of(engine._llm.asked[-1][0])
+    assert its in asked and rule.NOTHING_ELSE in asked
 
 
 def test_a_question_that_asks_for_something_may_be_answered_as_before(rule):
