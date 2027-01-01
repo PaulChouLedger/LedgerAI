@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from test_upload_page import certificate, data, documents, request, server, upload  # noqa: F401
+from test_upload_page import certificate, data, documents, let_in_by_key, request, server, upload  # noqa: F401
 
 
 @pytest.fixture
@@ -138,12 +138,131 @@ def test_only_the_page_of_a_browser_that_is_let_in_may_chat(chat):
     assert chat.typed == []
 
 
-def test_locked_nothing_is_passed_on_or_given(chat):
-    chat.bus.emit("llm.started", text="Who is the plumber?")
+def test_locked_or_asleep_a_typed_line_is_still_passed_on_and_given(chat):
     chat.server.pairing.she_is_locked(True)
-    assert send(chat.server, "hi") == (423, {"error": "locked"})
-    assert request(chat.server, "GET", "/chat?after=0")[0] == 423
+    chat.bus.emit("sleep.begin")
+    assert send(chat.server, "hi")[0] == 200
+    assert request(chat.server, "GET", "/chat?after=0")[0] == 200
+    assert chat.typed == [{"id": 1, "text": "hi"}]
+
+
+# --- let in by her passcode ------------------------------------------------------------
+#
+# The user, 31 December, 21:59: "Chat will require passcode generated at puck during set up to be able to chat.
+# Access to documents still requires room secure checks and code".
+
+PAGE = {"Origin": "https://127.0.0.1"}
+
+
+@pytest.fixture
+def passcode(chat, upload, tmp_path):
+    from boot.passcode import Passcode
+    kept = Passcode(tmp_path / "passcode.json", rounds=1)
+    kept.set("418205")
+    chat.server.passcode = kept
+    chat.server.chat_stays = upload.ChatStays(tmp_path / "chat_stays.json", kept)
+    return kept
+
+
+def pair(server, code, headers=PAGE):
+    status, answer_headers, body = request(server, "POST", "/chat/pair", body=json.dumps({"passcode": code}),
+                                           password=None, headers={**headers, "Host": "127.0.0.1"})
+    return status, answer_headers, json.loads(body)
+
+
+def with_cookie(answer_headers):
+    return {**PAGE, "Host": "127.0.0.1", "Cookie": answer_headers["Set-Cookie"].split(";")[0]}
+
+
+def test_her_passcode_lets_a_browser_in_to_the_chat_and_nothing_else(chat, passcode, capfd):
+    status, headers, answer = pair(chat.server, "418205")
+    assert status == 200 and answer == {"ok": True}
+    cookie = headers["Set-Cookie"]
+    assert cookie.startswith("aura_chat=") and "HttpOnly" in cookie and "Secure" in cookie and "SameSite=Strict" in cookie
+    mine = with_cookie(headers)
+    assert request(chat.server, "POST", "/chat", body=json.dumps({"text": "hi"}), password=None, headers=mine)[0] == 200
+    assert request(chat.server, "GET", "/chat?after=0", password=None, headers=mine)[0] == 200
+    assert request(chat.server, "GET", "/", password=None, headers=mine)[0] == 200, "the page, for its Chat tab"
+    assert request(chat.server, "GET", "/documents", password=None, headers=mine)[0] == 401, "not the documents"
+    assert request(chat.server, "POST", "/user", body=json.dumps({"name": "X"}), password=None, headers=mine)[0] == 401
+    log = capfd.readouterr().out
+    assert "was let in to the chat by her passcode" in log and "418205" not in log
+
+
+def test_the_code_on_the_screen_does_not_let_in_to_the_chat(chat, passcode):
+    headers = {"Cookie": f"aura={let_in_by_key(chat.server)}"}
+    assert request(chat.server, "GET", "/documents", password=None, headers=headers)[0] == 200, "it is let in to the documents"
+    assert request(chat.server, "GET", "/chat?after=0", password=None, headers=headers)[0] == 401
+    assert request(chat.server, "POST", "/chat", body=json.dumps({"text": "hi"}), password=None,
+                   headers={**headers, **PAGE, "Host": "127.0.0.1"})[0] == 401
     assert chat.typed == []
+
+
+def test_a_wrong_passcode_is_refused_and_counts_with_the_screens(chat, passcode, upload, capfd):
+    status, headers, answer = pair(chat.server, "000000")
+    assert status == 403 and answer == {"error": upload.CHAT_WRONG_PASSCODE} and "Set-Cookie" not in headers
+    assert passcode.wrong == 1
+    for _ in range(4):
+        pair(chat.server, "000000")
+    status, _headers, answer = pair(chat.server, "418205")
+    assert status == 429 and answer["wait_s"] >= 1, "the fifth wrong one makes her wait, the right one too"
+    assert "000000" not in capfd.readouterr().out
+
+
+def test_no_passcode_yet_is_said(chat, passcode, upload):
+    passcode.forget()
+    assert pair(chat.server, "418205")[:3:2] == (409, {"error": upload.CHAT_NO_PASSCODE})
+
+
+def test_only_her_own_page_may_ask_with_the_passcode(chat, passcode):
+    assert pair(chat.server, "418205", headers={"Origin": "https://evil.example"})[0] == 403
+    assert pair(chat.server, "418205", headers={})[0] == 403, "no Origin: no browser's page"
+    _status, headers, _answer = pair(chat.server, "418205")
+    elsewhere = {**with_cookie(headers), "Origin": "https://evil.example"}
+    assert request(chat.server, "POST", "/chat", body=json.dumps({"text": "hi"}), password=None, headers=elsewhere)[0] == 403
+    assert chat.typed == []
+
+
+@pytest.mark.parametrize("body", ["not json", "[]", json.dumps({"passcode": 418205}), "x" * 300])
+def test_a_passcode_that_cannot_be_read_is_refused(chat, passcode, body):
+    status = request(chat.server, "POST", "/chat/pair", body=body, password=None, headers={**PAGE, "Host": "127.0.0.1"})[0]
+    assert status in (400, 413) and passcode.wrong == 0
+
+
+def test_a_passcode_set_anew_ends_every_chat_stay(chat, passcode):
+    _status, headers, _answer = pair(chat.server, "418205")
+    mine = with_cookie(headers)
+    passcode.set("552901")
+    assert request(chat.server, "GET", "/chat?after=0", password=None, headers=mine)[0] == 401
+
+
+def test_leaving_ends_the_chat_stay(chat, passcode):
+    _status, headers, _answer = pair(chat.server, "418205")
+    mine = with_cookie(headers)
+    status, answer_headers, _body = request(chat.server, "POST", "/chat/leave", password=None, headers=mine)
+    assert status == 200 and answer_headers["Set-Cookie"].startswith("aura_chat=;")
+    assert request(chat.server, "GET", "/chat?after=0", password=None, headers=mine)[0] == 401
+
+
+def test_a_chat_stay_lasts_over_a_restart_and_ends_when_unused(passcode, upload, tmp_path):
+    now = [1000.0]
+    stays = upload.ChatStays(tmp_path / "stays.json", passcode, now=lambda: now[0])
+    token = stays.let_in()
+    assert (tmp_path / "stays.json").stat().st_mode & 0o777 == 0o600
+    assert token not in (tmp_path / "stays.json").read_text(), "only its hash is kept"
+    again = upload.ChatStays(tmp_path / "stays.json", passcode, now=lambda: now[0])
+    now[0] += upload.CHAT_STAY_IDLE_S - 1
+    assert again.knows(token)
+    now[0] += upload.CHAT_STAY_IDLE_S - 1
+    assert again.knows(token), "used, it lasts from its use"
+    now[0] += upload.CHAT_STAY_IDLE_S
+    assert not again.knows(token)
+    token = again.let_in()
+    for _ in range(int(upload.CHAT_STAY_MOST_S // upload.CHAT_STAY_IDLE_S) + 1):
+        now[0] += upload.CHAT_STAY_IDLE_S - 1
+        again.knows(token)
+    assert not again.knows(token), "and CHAT_STAY_MOST_S at the most"
+    assert not again.knows("") and not again.knows("made-up")
 
 
 def test_the_turns_kept_are_the_last_ones(chat, upload, monkeypatch):

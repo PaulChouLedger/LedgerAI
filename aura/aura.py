@@ -194,7 +194,7 @@ def main() -> int:
         try:
             from device.upload import start as _start_upload
             from llm.library import listing
-            _start_upload(lambda: listing(config.DATA_DIR), state)
+            _start_upload(lambda: listing(config.DATA_DIR), state, getattr(lock, "_passcode", None))
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")
 

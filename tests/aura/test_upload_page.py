@@ -408,7 +408,7 @@ def test_ports_80_and_443_are_opened_for_a_name_with_no_port(upload, capsys, mon
 
     stand_in = types.SimpleNamespace(
         server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
-        tls=None, listing=None, settings=None, pairing=None)
+        tls=None, listing=None, settings=None, pairing=None, passcode=None)
     upload.open_named_ports(types.SimpleNamespace(server_address=("0.0.0.0", 59999)))
     assert capsys.readouterr().out == ""
     monkeypatch.setattr(upload, "UploadServer", refuse)
@@ -431,7 +431,8 @@ def test_when_443_opens_a_name_with_no_port_is_sent_there(upload, monkeypatch):
     monkeypatch.setattr(upload, "UploadServer", Opened)
     upload.open_named_ports(types.SimpleNamespace(
         server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
-        tls=None, listing=None, settings=None, pairing=None, contents=None, drops=None, parts=None, chat=None))
+        tls=None, listing=None, settings=None, pairing=None, contents=None, drops=None, parts=None, chat=None,
+        passcode=None, chat_stays=None))
     by_port = {server.server_address[1]: server for server in made}
     assert by_port[443].https_port == 443
     assert by_port[80].https_port == 443
@@ -458,7 +459,8 @@ def test_a_port_that_is_taken_is_said_and_the_other_is_opened(upload, server, mo
         upload.open_named_ports(types.SimpleNamespace(
             server_address=("0.0.0.0", 8080), password=PASSWORD, input_dir=server.input_dir, temp_dir=server.temp_dir,
             tls=server.tls, listing=server.listing, settings=server.settings, pairing=server.pairing,
-            contents=server.contents, drops=server.drops, parts=server.parts, chat=server.chat))
+            contents=server.contents, drops=server.drops, parts=server.parts, chat=server.chat,
+            passcode=server.passcode, chat_stays=server.chat_stays))
         log = capsys.readouterr().out
         assert "[upload] Port 443 is not open (" in log and "[upload] Listening on port 80, sent on to https" in log
         assert len(made) == 1 and made[0].drops is server.drops and made[0].https_port == 8080
@@ -1065,7 +1067,8 @@ def test_the_page_has_a_way_out_that_asks_first(upload):
 def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
     source = (REPO / "aura" / "aura.py").read_text()
     assert "from llm.library import listing" in source
-    assert "_start_upload(lambda: listing(config.DATA_DIR), state)" in source
+    assert '_start_upload(lambda: listing(config.DATA_DIR), state, getattr(lock, "_passcode", None))' in source, \
+        "the chat is let in by the lock's own passcode, so wrong ones count together"
 
 
 # --- the user's name ------------------------------------------------------------------

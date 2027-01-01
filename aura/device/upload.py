@@ -125,7 +125,9 @@ up its own password box, and "/" sends it to /pair.
     /upload/kept  how much Aura has of a file whose upload did not end (?sha256=);
                 /upload with sha256= and from= sends the rest (_Handler._upload_part)
     /reading/go_on  the reading through that was left until she is asleep begins now
-    /chat       the conversation, spoken and typed: GET ?after=AT what changed, POST a typed line (Chat)
+    /chat       the conversation, spoken and typed: GET ?after=AT what changed, POST a typed line (Chat);
+                let in by her passcode (POST /chat/pair), not by the code, and locked too
+    /chat/pair  her passcode lets this browser in to the chat; /chat/leave ends that
     /leave      ends this browser's stay ("Sign out" on the page)
     /stay       whether the browser that asks is let in, and for how many
                 seconds more if nothing is done; needs nothing, and is not
@@ -257,6 +259,18 @@ CHAT_LINE_CHARS = 2000
 CHAT_WAITS_S = 120
 CHAT_NOT_ANSWERED = "Aura did not answer."
 CHAT_ANSWERING = "She is answering. Send it when she is done."
+# The chat is let in by her passcode (boot/passcode.py, set at the puck in the first setup), not by the code on
+# the screen: the user, 31 December, 21:59, "Chat will require passcode generated at puck during set up to be
+# able to chat". A browser let in so keeps CHAT_COOKIE; its stay lasts CHAT_STAY_IDLE_S after it was last
+# used and CHAT_STAY_MOST_S at the most, over the app's restarts (CHAT_STAYS_FILE keeps the tokens' hashes),
+# and ends when the passcode is set anew or forgotten.
+CHAT_COOKIE = "aura_chat"
+CHAT_STAY_IDLE_S = 7 * 24 * 3600
+CHAT_STAY_MOST_S = 30 * 24 * 3600
+CHAT_STAYS_FILE = DATA_DIR / "chat_stays.json"
+CHAT_PASSCODE_BYTES = 256
+CHAT_NO_PASSCODE = "Aura has no passcode yet. Set one at the puck, on the Security page."
+CHAT_WRONG_PASSCODE = "That is not her passcode."
 SHA256_GIVEN = re.compile(r"[0-9a-f]{64}")
 
 # How often the page asks what became of the documents while one of them is
@@ -2987,6 +3001,83 @@ class Chat:
             return {"turns": changed, "at": self._at}
 
 
+class ChatStays:
+    """The browsers let in to the chat by her passcode: each token's hash, when it was let in and last used,
+    and the passcode it was let in by (its salt), kept in CHAT_STAYS_FILE for the app's account alone."""
+
+    def __init__(self, path: Path, passcode, now: Callable[[], float] = time.time) -> None:
+        self._path = Path(path)
+        self._passcode = passcode
+        self._now = now
+        self._lock = threading.Lock()
+        try:
+            kept = json.loads(self._path.read_text())
+            self._stays = kept if isinstance(kept, dict) else {}
+        except (OSError, ValueError):
+            self._stays = {}
+
+    def _mark(self) -> str:
+        """What the passcode is now, without the passcode: its salt, new each time one is set."""
+        return str(getattr(self._passcode, "_kept", {}).get("salt", "")) if self._passcode.is_set() else ""
+
+    def _write(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            being_written = self._path.with_name(self._path.name + ".new")
+            with open(os.open(being_written, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+                json.dump(self._stays, file)
+            os.replace(being_written, self._path)
+        except OSError as error:
+            print(f"[upload] The chat's stays could not be kept ({error}): a restart asks for the passcode again")
+
+    @staticmethod
+    def _hash(token: str) -> str:
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def let_in(self) -> str:
+        token = secrets.token_urlsafe(32)
+        now = self._now()
+        with self._lock:
+            self._stays = {key: stay for key, stay in self._stays.items() if self._holds(stay, now)}
+            self._stays[self._hash(token)] = {"since": now, "used": now, "mark": self._mark()}
+            self._write()
+        return token
+
+    def _holds(self, stay, now: float) -> bool:
+        return (isinstance(stay, dict) and bool(stay.get("mark")) and stay.get("mark") == self._mark()
+                and now - float(stay.get("since", 0)) < CHAT_STAY_MOST_S
+                and now - float(stay.get("used", 0)) < CHAT_STAY_IDLE_S)
+
+    def knows(self, token: str) -> bool:
+        """Whether `token` is a chat stay that holds; it is used now, so it lasts CHAT_STAY_IDLE_S from now."""
+        if not token:
+            return False
+        key, now = self._hash(token), self._now()
+        with self._lock:
+            stay = self._stays.get(key)
+            if stay is None or not self._holds(stay, now):
+                return False
+            written = now - float(stay.get("used", 0)) > 3600      # written once an hour at the most
+            stay["used"] = now
+            if written:
+                self._write()
+            return True
+
+    def end(self, token: str) -> None:
+        with self._lock:
+            if self._stays.pop(self._hash(token), None) is not None:
+                self._write()
+
+
+def chat_token_given(header: str) -> str:
+    """The chat's token in a request's Cookie line, or "" if it has none."""
+    for part in header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == CHAT_COOKIE:
+            return value
+    return ""
+
+
 class Drops:
     """What came from each phone or computer, one line in the log for each drop when it is over: the
     uploads from one address with less than DROP_ENDS_S between them."""
@@ -3073,7 +3164,8 @@ class UploadServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
-                 tls: ssl.SSLContext, listing: Callable[[], list], settings, pairing: Pairing | None = None):
+                 tls: ssl.SSLContext, listing: Callable[[], list], settings, pairing: Pairing | None = None,
+                 passcode=None):
         # Before the port is bound: one that cannot be has socketserver call server_close, which uses them.
         self.contents = Contents(input_dir)
         self.drops = Drops()
@@ -3088,6 +3180,13 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.settings = settings    # the app's settings (core.state); the user's name is one of them
         # The phones and computers that were let in, and the key and the code that let one in.
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
+        # Her passcode, which lets a browser in to the chat: the lock's own (boot/passcode.py), so a wrong one
+        # typed here counts with the ones typed at the screen.
+        if passcode is None:
+            from boot.passcode import Passcode
+            passcode = Passcode(temp_dir / "passcode.json")
+        self.passcode = passcode
+        self.chat_stays = ChatStays(temp_dir / CHAT_STAYS_FILE.name, passcode)
         # The summary reports she writes of the documents (llm/digest.py), in the data folder.
         self.digests = digest.Digests(digest.folder(temp_dir))
 
@@ -3234,7 +3333,14 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._page(403, pair_html("locked" if self.server.pairing.locked else "key"))
             return
+        if path == "/chat":
+            if self._chat_authorized():
+                self._chat_since(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
+            return
         if path == "/" and "Authorization" not in self.headers and not self._let_in_before(used=False):
+            if self._in_the_chat():
+                self._page(200, page_html(), NOT_KEPT)     # the page, for its Chat tab; nothing else answers it
+                return
             self._send_to("/pair")              # a browser that has not been let in, or no longer: not the password box
             return
         # The page being loaded is something done with a stay. What the page asks by itself is not.
@@ -3256,9 +3362,6 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/digests":
             self._json(200, self._digests(), NOT_KEPT)
             return
-        if path == "/chat":
-            self._chat_since(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
-            return
         if path == "/digests/one":
             self._digest(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
             return
@@ -3272,6 +3375,9 @@ class _Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/pair":
             self._take_code()
+            return
+        if url.path in ("/chat", "/chat/pair", "/chat/leave"):
+            self._chat_asked(url.path)
             return
         if not self._authorized(used=False) or not self._from_this_page():
             return
@@ -3297,9 +3403,6 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/reading/go_on":
             self._go_on_reading()
-            return
-        if url.path == "/chat":
-            self._chat_typed()
             return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
@@ -3415,13 +3518,74 @@ class _Handler(BaseHTTPRequestHandler):
         part = self.server.temp_dir / f"{PART_PREFIX}{sha256}"
         self._json(200, {"bytes": part.stat().st_size if part.exists() else 0})
 
+    def _in_the_chat(self) -> bool:
+        return self.server.chat_stays.knows(chat_token_given(self.headers.get("Cookie", "")))
+
+    def _chat_authorized(self) -> bool:
+        """True for a browser let in to the chat by her passcode, or a request with the device's password;
+        otherwise 401 "passcode required". Not the code on the screen: that lets in to the documents."""
+        self.by_cookie = self._in_the_chat()
+        if self.by_cookie or self._by_password():
+            return True
+        self._json(401, {"error": "passcode required"}, {"Cache-Control": "no-store"})
+        return False
+
+    def _from_the_chats_page(self) -> bool:
+        """The page itself, by what the browser says the request comes from (Origin): 403 otherwise."""
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.lower() == "https://" + self.headers.get("Host", "").lower():
+            return True
+        self._json(403, {"error": "not sent from this page"})
+        return False
+
+    def _chat_asked(self, path: str) -> None:
+        if path == "/chat/pair":
+            if self._from_the_chats_page():
+                self._chat_pair()
+            return
+        if path == "/chat/leave":
+            if self._from_the_chats_page():
+                self.server.chat_stays.end(chat_token_given(self.headers.get("Cookie", "")))
+                self._json(200, {"ok": True}, {**NOT_KEPT, "Set-Cookie": f"{CHAT_COOKIE}=; Max-Age=0; Path=/; Secure; "
+                                                                        "HttpOnly; SameSite=Strict"})
+            return
+        if self._chat_authorized() and self._from_this_page():
+            self._chat_typed()
+
+    def _chat_pair(self) -> None:
+        """POST /chat/pair {"passcode": "418205"}: her passcode lets this browser in to the chat. Wrong ones
+        count with the ones typed at the screen, and are waited after as they are (boot/passcode.py)."""
+        given, problem = self._read_json(CHAT_PASSCODE_BYTES)
+        if problem:
+            self._json(*problem)
+            return
+        code = given.get("passcode")
+        passcode = self.server.passcode
+        if not passcode.is_set():
+            self._json(409, {"error": CHAT_NO_PASSCODE})
+            return
+        if not isinstance(code, str):
+            self._json(400, {"error": "bad passcode"})
+            return
+        opens = passcode.opens(code)
+        if opens is None:
+            wait = max(1, round(passcode.wait_s()))
+            self._json(429, {"error": f"Try again in {wait} seconds.", "wait_s": wait})
+            return
+        if not opens:
+            print(f"[upload] A wrong passcode for the chat from {self._peer()} ({passcode.wrong} in a row)")
+            self._json(403, {"error": CHAT_WRONG_PASSCODE})
+            return
+        token = self.server.chat_stays.let_in()
+        print(f"[upload] {self._peer()} was let in to the chat by her passcode")
+        self._json(200, {"ok": True}, {**NOT_KEPT, "Set-Cookie": f"{CHAT_COOKIE}={token}; Max-Age={CHAT_STAY_MOST_S}; "
+                                                                "Path=/; Secure; HttpOnly; SameSite=Strict"})
+
     def _chat_since(self, after: str) -> None:
-        """GET /chat?after=AT: the turns that changed since the page last asked (Chat.since). Locked: none."""
+        """GET /chat?after=AT: the turns that changed since the page last asked (Chat.since). Locked too: the
+        chat is for when nobody is at the puck, and she is locked then (the user, 31 December, 21:50)."""
         if not after.isdigit():
             self._json(400, {"error": "bad after"})
-            return
-        if self.server.pairing.locked:
-            self._json(423, {"error": "locked"})
             return
         self._json(200, self.server.chat.since(int(after)), NOT_KEPT)
 
@@ -3435,9 +3599,6 @@ class _Handler(BaseHTTPRequestHandler):
         text = given.get("text") if isinstance(given, dict) else None
         if not isinstance(text, str) or not text.strip() or len(text) > CHAT_LINE_CHARS:
             self._json(400, {"error": "bad line"})
-            return
-        if self.server.pairing.locked:
-            self._json(423, {"error": "locked"})
             return
         code, answer = self.server.chat.typed(text.strip())
         if code == 200:
@@ -4120,10 +4281,11 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
     bus.on("reset.done", reset)
 
 
-def start(listing: Callable[[], list], settings) -> None:
+def start(listing: Callable[[], list], settings, passcode=None) -> None:
     """Start the upload server in a daemon thread. `listing` gives the
     documents on the device and what became of each; `settings` is the app's
-    settings (core.state), which keep the user's name."""
+    settings (core.state), which keep the user's name; `passcode` is the
+    lock's (boot/passcode.py), which lets a browser in to the chat."""
     password = load_or_create_password(PASSWORD_FILE)
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     # Parts of uploads that a restart cut short; one sent with its SHA-256 is kept to go on with, for a day.
@@ -4135,7 +4297,7 @@ def start(listing: Callable[[], list], settings) -> None:
     called = getattr(settings, "puck_name", None) or ""
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR,
                           tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
-                          listing, settings, pairing)
+                          listing, settings, pairing, passcode)
     server.chat.listen()
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
     open_named_ports(server)
@@ -4168,8 +4330,9 @@ def open_named_ports(server: UploadServer) -> None:
     for named in (443, 80):
         try:
             extra = UploadServer(("0.0.0.0", named), server.password, server.input_dir, server.temp_dir,
-                                 server.tls, server.listing, server.settings, server.pairing)
+                                 server.tls, server.listing, server.settings, server.pairing, server.passcode)
             extra.contents, extra.drops, extra.parts, extra.chat = server.contents, server.drops, server.parts, server.chat
+            extra.chat_stays = server.chat_stays
         except OSError as error:
             print(f"[upload] Port {named} is not open ({error}); a name with no port does not reach the page there")
             continue
