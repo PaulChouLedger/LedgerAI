@@ -733,6 +733,7 @@ class Face:
         self._working = False       # the LLM is working on a reply
         self._sounding = False      # the speaker has something to say that has not ended
         self._answers = False       # and it is her answer to what was asked: its sentences are shown
+        self._typed_turn = False    # she answers a line typed on the dashboard, which the face does not show
         self._phrase = ""           # the letters of the phrase she is to say while that answer is worked out
         self._phrased = False       # and that phrase is what her bubble has
         self._rests_at = 0.0        # when "after" ends
@@ -1930,6 +1931,16 @@ class Face:
         if event == "tts.amplitude":
             self.level = max(0.0, min(1.0, float(said.get("level", 0.0))))
             return
+        # A line typed on the dashboard's Chat tab is answered there, in writing: the face shows nothing of
+        # it, neither the question nor her thinking, and the answer's end is not the end of anything here.
+        if event == "llm.started" and said.get("typed") is not None:
+            self._typed_turn = True
+            return
+        if event == "llm.finished" and self._typed_turn:
+            self._typed_turn = False
+            return
+        if event == "llm.started":
+            self._typed_turn = False
         # Kept whatever the face shows meanwhile.
         if event in ("llm.started", "llm.finished"):
             self._working = event == "llm.started"

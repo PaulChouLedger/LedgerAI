@@ -283,6 +283,10 @@ ASKS_ON_MS = 30000
 # How often the page asks what has become of the summary reports while they are shown, in milliseconds:
 # one is being written, or she is locked or opened meanwhile. A summary takes her a good part of an hour.
 DIGESTS_EVERY_MS = 5000
+# The Chat tab asks what changed this often while an answer is still to come, and this often while none is
+# (a turn spoken at the puck comes in meanwhile).
+CHAT_WAITING_EVERY_MS = 500
+CHAT_EVERY_MS = 2000
 # How often the page asks whether it is still let in, in milliseconds.
 STAY_ASKED_EVERY_MS = 30000
 
@@ -689,12 +693,44 @@ __HEAD__
   .does { margin-top: 32px; align-items: center; }
   .does span { flex: 1 0 100%; font-size: 14px; }
   .does span:empty { display: none; }
+  /* The conversation, spoken and typed: his on the right in pale ink, hers on the left on a surface, as the
+     puck's face has them. It scrolls in its own box, the newest at the foot, over the line he writes. */
+  .chat .turns { display: flex; flex-direction: column; gap: 12px; margin-top: 24px; padding: 16px;
+    height: max(260px, calc(100vh - 360px)); height: max(260px, calc(100dvh - 360px)); overflow-y: auto; overscroll-behavior: contain;
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
+  .chat .turns:empty { display: none; }
+  .chat .none { margin-top: 24px; padding: 40px 20px; text-align: center; color: var(--muted);
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
+  .chat .asked, .chat .answer { max-width: 85%; padding: 10px 16px; border-radius: 20px; white-space: pre-wrap; }
+  .chat .asked { align-self: flex-end; color: var(--ground); background: var(--ink); border-bottom-right-radius: 6px; }
+  .chat .answer { align-self: flex-start; background: var(--ground); border: 1px solid var(--rule); border-bottom-left-radius: 6px; }
+  .chat .answer.refused { color: var(--muted); font-style: italic; }
+  .chat .by { align-self: flex-end; margin: -8px 4px 0 0; font-size: 14px; color: var(--muted); }
+  /* Her answer is still to come: three dots that rise in turn, slower where less movement is asked for (still,
+     they would look like an answer that is stuck), as the circle of a report being written. */
+  .chat .dots { display: inline-flex; gap: 5px; padding: 6px 0; }
+  .chat .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: dot 1.2s ease-in-out infinite; }
+  .chat .dots i:nth-child(2) { animation-delay: 0.15s; }
+  .chat .dots i:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes dot { 0%, 60%, 100% { opacity: 0.35; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+  @media (prefers-reduced-motion: reduce) { .chat .dots i { animation-duration: 3.6s; } }
+  .chat .say { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; }
+  .chat textarea {
+    flex: 1; min-width: 0; max-height: 160px; padding: 13px 18px; resize: none; overflow-y: auto;
+    font: inherit; font-size: 16px; color: var(--ink); background: var(--panel); border: 1px solid var(--rule);
+    border-radius: var(--control); caret-color: var(--ember); outline: none; -webkit-appearance: none; appearance: none;
+  }
+  .chat textarea:focus { border-color: var(--ember); }
+  .chat .say button { flex: none; padding: 13px 24px; }
+  .chat .say button:disabled { opacity: 0.4; cursor: default; }
+  .chat > div > .err { margin-top: 8px; font-size: 14px; }
+  .chat > div > .err:empty { display: none; }
   /* On paper, or saved as a PDF by the browser: her words in black on white, and nothing that is tapped.
      Paper is not the room at night, so the page's colours are given others here, by their names. */
   @media print {
     :root { color-scheme: light; --ink: black; --muted: dimgray; --panel: white; --rule: silver; --ember: black; --ember-glow: white; }
     html, body { background: white; }
-    .top, .does, .back, #files, #summaries { display: none !important; }
+    .top, .does, .back, #files, #summaries, #chat { display: none !important; }
     .reports { max-width: none; padding: 0; }
     .summary summary { list-style: none; }
     .summary summary::-webkit-details-marker { display: none; }
@@ -721,6 +757,8 @@ __HEAD__
     .reports { max-width: 800px; padding: 64px 40px 80px; }
     .reports .about, .summary .text p { font-size: 18px; }
     .asks button { flex: none; }
+    .chat { padding-bottom: 32px; }
+    .chat .turns { height: max(320px, calc(100vh - 410px)); height: max(320px, calc(100dvh - 410px)); }
   }
 </style>
 </head>
@@ -735,6 +773,7 @@ __HEAD__
 <nav class="tabs" role="tablist" aria-label="What is shown">
   <button type="button" role="tab" id="tab-files" aria-selected="true" aria-controls="files">Files</button>
   <button type="button" role="tab" id="tab-reports" aria-selected="false" aria-controls="reports">Reports<i id="tab-mark" hidden></i></button>
+  <button type="button" role="tab" id="tab-chat" aria-selected="false" aria-controls="chat">Chat</button>
 </nav>
 </header>
 <main class="sheet" id="files">
@@ -806,6 +845,20 @@ __HEAD__
   <details id="summary-of"><summary id="summary-of-says"></summary><ul id="summary-documents"></ul></details>
   <footer class="does" id="summary-does"></footer>
 </article>
+</main>
+<main class="reports chat" id="chat" hidden>
+<h1>Chat</h1>
+<p class="about" id="chat-about">The same conversation as speaking to Aura. What you write here she answers here, in writing, and says nothing aloud.</p>
+<p class="locked" id="chat-locked" hidden>Aura is locked. Open her at her screen to chat.</p>
+<div id="chat-open">
+<div class="turns" id="turns" role="log" aria-live="polite" aria-label="The conversation"></div>
+<p class="none" id="chat-none" hidden>Nothing said yet. Ask her about your documents, or anything else.</p>
+<form class="say" id="chat-form">
+  <textarea id="chat-line" rows="1" maxlength="__CHAT_LINE_CHARS__" placeholder="Write to Aura" aria-label="Write to Aura"></textarea>
+  <button class="lit" id="chat-send">Send</button>
+</form>
+<p class="err" id="chat-said"></p>
+</div>
 </main>
 <input type="file" id="file" multiple
        accept="__TYPES_ACCEPTED__">
@@ -1924,7 +1977,7 @@ document.getElementById('who').addEventListener('submit', async e => {
 // What Aura wrote is her words about his documents, and every character of it, and of what the puck
 // says about it, is put into the page as text (textContent): nothing of it is ever read as markup.
 const el = id => document.getElementById(id);
-const tabFiles = el('tab-files'), tabReports = el('tab-reports');
+const tabFiles = el('tab-files'), tabReports = el('tab-reports'), tabChat = el('tab-chat');
 let sums = null;          // what the puck last said of the summaries (GET /digests),
 let sumsDrawn = null;     // and what the rows were last made from
 let sumsAsked = 0, sumsAgain = null;
@@ -1940,10 +1993,11 @@ const shown = () => {     // { reports, id } from the address
   const at = location.hash.slice(1).split('/');
   let id = null;
   if (at[0] === 'reports' && at.length > 1) { try { id = decodeURIComponent(at.slice(1).join('/')); } catch(e) {} }
-  return { reports: at[0] === 'reports', id: id || null };
+  return { reports: at[0] === 'reports', chat: at[0] === 'chat', id: id || null };
 };
 tabFiles.addEventListener('click', () => { location.hash = ''; });
 tabReports.addEventListener('click', () => { location.hash = 'reports'; });
+tabChat.addEventListener('click', () => { location.hash = 'chat'; });
 el('summary-back').addEventListener('click', () => { location.hash = 'reports'; });
 
 // An hour of the day as the puck's face says the time, with which half of the day: "1:00 AM".
@@ -2259,15 +2313,127 @@ function showPart() {
   else if (at.id !== opened) openSummary(at.id);
 }
 
+// --- The chat ----------------------------------------------------------------------------------------
+// The same conversation as the one spoken at the puck: what he writes here is answered here, in writing,
+// and a turn spoken at the puck comes here too, with her answer as she says it. The puck is asked what
+// changed since it was last asked (GET /chat?after=AT), every half second while an answer is still to
+// come and every two while none is, and only while the chat is shown. Every character said, his and
+// hers, is put into the page as text (textContent), as her summaries are.
+const turns = el('turns'), chatLine = el('chat-line'), chatSend = el('chat-send');
+let chat = new Map();     // n -> the turn, as the puck last said it
+let chatAt = 0;           // the number of the last change the puck said
+let chatLocked = false;
+let chatAsked = 0, chatAgain = null;
+let chatDrawn = null;     // what the turns were last drawn from
+let chatSending = false;
+
+async function showChat() {
+  const mine = ++chatAsked;
+  clearTimeout(chatAgain);
+  let r = null, found = null;
+  try {
+    r = await fetch(location.origin + '/chat?after=' + chatAt, { cache: 'no-store' });
+    found = await r.json();
+  } catch(e) {}
+  if (mine !== chatAsked) return;
+  if (shown().chat && !document.hidden) {
+    chatAgain = setTimeout(showChat, [...chat.values()].some(t => !t.done) ? __CHAT_WAITING_EVERY_MS__ : __CHAT_EVERY_MS__);
+  }
+  if (r && r.status === 401) { stillLetIn(); return; }
+  if (r && r.status === 423) { chatLocked = true; drawChat(); return; }
+  // An answer that is no list (the puck is not reached): what is shown stays.
+  if (!found || !Array.isArray(found.turns)) return;
+  chatLocked = false;
+  for (const t of found.turns) if (t && Number.isInteger(t.n)) chat.set(t.n, t);
+  if (Number.isInteger(found.at)) chatAt = found.at;
+  drawChat();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && shown().chat) showChat(); });
+
+// The turns, from what the puck last said. Drawn anew only when that changed; the newest is kept in sight
+// when it was in sight, and not when he has scrolled back to read.
+function drawChat() {
+  el('chat-locked').hidden = !chatLocked;
+  el('chat-open').hidden = chatLocked;
+  const list = [...chat.values()].sort((a, b) => a.n - b.n);
+  el('chat-none').hidden = chatLocked || list.length > 0;
+  const answering = list.some(t => !t.done);
+  chatSend.disabled = chatSending || answering;
+  const now = JSON.stringify([chatLocked, list]);
+  if (now === chatDrawn) return;
+  chatDrawn = now;
+  const atEnd = turns.scrollHeight - turns.scrollTop - turns.clientHeight < 40;
+  const made = [];
+  const add = (cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; made.push(e); return e; };
+  for (const t of list) {
+    add('asked', String(t.asked || ''));
+    if (t.by === 'spoken') add('by', 'Said at Aura');
+    const answer = (Array.isArray(t.answer) ? t.answer : []).map(String).join(' ');
+    if (t.refused) add('answer refused', String(t.refused));
+    else if (answer) add('answer', answer);
+    else if (!t.done) {
+      const dots = add('answer', '');
+      dots.setAttribute('aria-label', 'Aura is answering');
+      const d = document.createElement('span'); d.className = 'dots';
+      for (let i = 0; i < 3; i++) d.appendChild(document.createElement('i'));
+      dots.appendChild(d);
+    }
+  }
+  turns.replaceChildren(...made);
+  if (atEnd) turns.scrollTop = turns.scrollHeight;
+}
+
+// The line he wrote, sent. It shows at once, with the dots under it, and the puck's answers follow.
+async function sendLine() {
+  const text = chatLine.value.trim();
+  const said = el('chat-said');
+  if (!text || chatSending || chatSend.disabled) return;
+  chatSending = true;
+  drawChat();
+  let r = null, j = {};
+  try {
+    r = await fetch(location.origin + '/chat', { method: 'POST', body: JSON.stringify({ text: text }) });
+    j = await r.json();
+  } catch(e) {}
+  chatSending = false;
+  if (r && r.ok && Number.isInteger(j.n)) {
+    said.textContent = '';
+    chatLine.value = '';
+    fitLine();
+    if (!chat.has(j.n)) chat.set(j.n, { n: j.n, by: 'typed', asked: text, answer: [], done: false, refused: '' });
+    turns.scrollTop = turns.scrollHeight;
+    drawChat();
+    turns.scrollTop = turns.scrollHeight;
+    showChat();
+    return;
+  }
+  if (r && r.status === 401) { stillLetIn(); return; }
+  if (r && r.status === 423) { chatLocked = true; drawChat(); return; }
+  said.textContent = !r ? 'Not sent: the puck is not reached.' : 'Not sent: ' + String(j.error || 'refused');
+  drawChat();
+  showChat();
+}
+el('chat-form').addEventListener('submit', e => { e.preventDefault(); sendLine(); });
+// Enter sends, as in any chat; Shift and Enter begin a new line. Not while a phone's keyboard composes a word.
+chatLine.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendLine(); }
+});
+// The field grows with what is written, up to a few lines, and then scrolls.
+function fitLine() { chatLine.style.height = 'auto'; chatLine.style.height = chatLine.scrollHeight + 2 + 'px'; }
+chatLine.addEventListener('input', () => { fitLine(); if (el('chat-said').textContent) el('chat-said').textContent = ''; });
+
 // Which of the views is shown, from the address.
 function showView() {
   const at = shown();
-  el('files').hidden = at.reports;
+  el('files').hidden = at.reports || at.chat;
   el('reports').hidden = !at.reports;
-  tabFiles.setAttribute('aria-selected', at.reports ? 'false' : 'true');
+  el('chat').hidden = !at.chat;
+  tabFiles.setAttribute('aria-selected', at.reports || at.chat ? 'false' : 'true');
   tabReports.setAttribute('aria-selected', at.reports ? 'true' : 'false');
+  tabChat.setAttribute('aria-selected', at.chat ? 'true' : 'false');
   showPart();
   if (at.reports) showSummaries(); else clearTimeout(sumsAgain);
+  if (at.chat) { showChat(); drawChat(); } else clearTimeout(chatAgain);
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', showView);
@@ -3252,6 +3418,9 @@ def page_html() -> str:
             .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS))
             .replace("__ASKS_ON_MS__", str(ASKS_ON_MS))
             .replace("__DIGESTS_EVERY_MS__", str(DIGESTS_EVERY_MS))
+            .replace("__CHAT_LINE_CHARS__", str(CHAT_LINE_CHARS))
+            .replace("__CHAT_EVERY_MS__", str(CHAT_EVERY_MS))
+            .replace("__CHAT_WAITING_EVERY_MS__", str(CHAT_WAITING_EVERY_MS))
             .replace("__STAY_ASKED_EVERY_MS__", str(STAY_ASKED_EVERY_MS)))
 
 

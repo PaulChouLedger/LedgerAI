@@ -1200,7 +1200,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
         ".documents .remove", ".documents .remove::before", ".documents .rename", ".documents .rename::before", ".documents .box",
-        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before"}, fixed
+        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before", ".chat .dots i"}, fixed
     # a mark, the circle of a report being written, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
@@ -2667,10 +2667,14 @@ def test_nothing_on_the_pages_moves_by_itself(upload):
     """The ring that turned at the top is gone with the look it was of. What still moves is what a finger
     moves, and that stops for somebody who asked for less motion; and the circle of a summary report being
     written (the user, 26 December, 14:10: "so that static bar and percentage don't appear as being stuck"),
-    which turns slower for him, not not at all: still, it would say what it is there to deny."""
+    which turns slower for him, not not at all: still, it would say what it is there to deny. And for the
+    same reason the three dots of the Chat tab while her answer is still to come (31 December)."""
     page = upload.page_html()
-    assert re.findall(r"animation[\w-]*: [^;]+;", page) == ["animation: turns 0.9s linear infinite;", "animation-duration: 3s;"]
-    assert page.count("@keyframes") == 1 and "@keyframes turns { to { transform: rotate(360deg); } }" in page
+    assert re.findall(r"animation[\w-]*: [^;]+;", page) == [
+        "animation: turns 0.9s linear infinite;", "animation-duration: 3s;", "animation: dot 1.2s ease-in-out infinite;",
+        "animation-delay: 0.15s;", "animation-delay: 0.3s;", "animation-duration: 3.6s;"]
+    assert page.count("@keyframes") == 2 and "@keyframes turns { to { transform: rotate(360deg); } }" in page
+    assert "@media (prefers-reduced-motion: reduce) { .chat .dots i { animation-duration: 3.6s; } }" in page
     assert "@media (prefers-reduced-motion: reduce) { .digests .turns { animation-duration: 3s; } }" in page
     assert "animation" not in upload.pair_html("") and "@keyframes" not in upload.pair_html("")
     pair = upload.pair_html("")

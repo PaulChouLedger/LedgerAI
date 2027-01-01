@@ -36,8 +36,8 @@ def script(page) -> str:
 
 @pytest.fixture(scope="module")
 def reports(script) -> str:
-    """The part of the script that is the summary reports'."""
-    return script[script.index("// --- The summary reports"):]
+    """The part of the script that is the summary reports', and the views' (the chat's between is not)."""
+    return script[script.index("// --- The summary reports"):script.index("// --- The chat")] + script[script.index("// Which of the views is shown"):]
 
 
 @pytest.fixture(scope="module")
@@ -96,7 +96,7 @@ def test_how_often_the_page_asks_about_the_summaries(upload, page, reports):
 def test_the_two_views_are_chosen_at_the_top_and_the_files_are_as_they_were(page):
     tabs = page.split('<nav class="tabs"')[1].split("</nav>")[0]
     assert re.findall(r'id="(tab-\w+)" aria-selected="(\w+)" aria-controls="(\w+)">(\w+)', tabs) == [
-        ("tab-files", "true", "files", "Files"), ("tab-reports", "false", "reports", "Reports")]
+        ("tab-files", "true", "files", "Files"), ("tab-reports", "false", "reports", "Reports"), ("tab-chat", "false", "chat", "Chat")]
     assert '<main class="sheet" id="files">' in page and '<main class="reports" id="reports" hidden>' in page
     assert page.index('id="files"') < page.index('id="who"') < page.index('id="reports"'), "the name is with the files"
     assert page.index("</nav>") < page.index("</header>"), "under AuraVision's name, in the page's top"
@@ -131,7 +131,7 @@ def test_what_a_row_says_of_each_state(reports):
 
 def test_on_paper_it_is_her_words_in_black_on_white(style, reports):
     printed = style.split("@media print {")[1].split("\n  }")[0]
-    assert ".top, .does, .back, #files, #summaries { display: none !important; }" in printed
+    assert ".top, .does, .back, #files, #summaries, #chat { display: none !important; }" in printed
     assert ":root { color-scheme: light; --ink: black; --muted: dimgray; --panel: white; --rule: silver; --ember: black; --ember-glow: white; }" in printed
     assert "html, body { background: white; }" in printed
     assert style.count("@media print") == 1

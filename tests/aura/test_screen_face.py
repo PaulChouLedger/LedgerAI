@@ -261,6 +261,21 @@ def test_a_question_and_its_answer_from_the_wake_phrase_to_rest(told):
     assert told.wait(0.2).shows == ("rest", "", "")
 
 
+def test_a_line_typed_on_the_dashboard_is_not_shown_on_the_face(told):
+    """The Chat tab's line is answered there, in writing (device/upload.py): the face stays as it was, and a
+    question spoken after it is shown as any is."""
+    assert told.on("llm.started", text="What is on my list?", typed=3).shows == ("rest", "", "")
+    assert told.on("llm.sentence", text="Milk and eggs.").on("llm.finished").shows == ("rest", "", "")
+    assert told.question().shows == ("thinking", QUESTION, "")
+    assert told.says("The plumber is Dev Okafor.").on("llm.finished").shows == ("speaking", QUESTION, "The plumber is Dev Okafor.")
+
+
+def test_a_typed_line_answered_while_a_spoken_answer_is_said_leaves_that_answer_as_it_is(told):
+    told.question().says("The plumber is Dev Okafor.").on("llm.finished")
+    assert told.on("llm.started", text="And his number?", typed=4).on("llm.finished").shows == ("speaking", QUESTION, "The plumber is Dev Okafor.")
+    assert told.on("tts.finished").shows == ("after", QUESTION, "The plumber is Dev Okafor.")
+
+
 def test_the_listener_going_back_to_waiting_before_the_llm_starts_does_not_take_the_question_away(told):
     """The two come from different threads, in either order. Until it is given to her there is nothing to show."""
     told.wake_phrase().on("transcript.heard", text=QUESTION).listener("waiting")
