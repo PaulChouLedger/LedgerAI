@@ -1067,8 +1067,9 @@ def test_what_stands_word_for_word_in_another_document_it_names_is_not_its_own_e
     assert search._elsewhere(["DOC055_Requests.pdf"]) >= {library.said_as(one) for one in mine[1:]}, "in DOC053, which it names"
     assert library.said_as("Admit that the rent was late.") not in search._elsewhere(["DOC055_Requests.pdf"]), \
         "DOC060 has it too, and is not named: it may have copied it out of this one"
-    found, _, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
+    found, left_out, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
     assert paper[1] not in found and paper[0] in found and len(found) == 2, "the other set's requests went, another of its own came"
+    assert {library.said_as(one) for one in mine[1:]} <= left_out, "and they are taken out of what is kept of it too"
     monkeypatch.setattr(library, "OWN_IS_ITS_ALONE", False)
     found, _, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
     assert paper[1] in found

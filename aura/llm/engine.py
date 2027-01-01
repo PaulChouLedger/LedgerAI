@@ -1177,9 +1177,12 @@ WHAT_IT_IS_ABOUT = re.compile(r"\b((principal |main |key )?(subject|takeaways?|g
 WHAT_IT_SAYS = ("[I am asking what this one document is and what it says. First what kind of document it is, as its title has it, and "
                 "whose it is, or from whom to whom. Then each separate thing it says itself, one short sentence each, with its names, "
                 "figures and dates whole, and what it says is disputed, missing or not established about that very thing. Never say that "
-                "it disputes nothing or that nothing is missing or not established. Leave out the notices that any such document has: that it is an example or "
+                "it disputes nothing or that nothing is missing or not established, nor what it does not say or have: what many of my documents "
+                "share is left out here. A number only as the document states it: never count what it lists, of which only parts are here. "
+                "Leave out the notices that any such document has: that it is an example or "
                 "a simulation, and general warnings about proof; and a note that tells its reader what to do with it (to track, record "
-                "or keep things apart) is no act of the document's own. Nothing of me or my life: this asks about the document. Say only "
+                "or keep things apart) is no act of the document's own. A note kept with it (a caution, that it is a summary or a copy, that "
+                "something stays on the record) is the keeper's, never the words of whoever wrote or said it. Nothing of me or my life: this asks about the document, and none of the people or parties in it is me, so never call them \"you\". Say only "
                 "what this document says, not what other documents say, and say a request, a claim or a question in it as a request, a "
                 "claim or a question, not as a fact. Five short sentences at the most, and nothing twice.]")
 # Nothing of the user, and never that nothing is disputed or missing (asked for it only where the document says so, she
@@ -1197,8 +1200,26 @@ ACCOUNT_IS_SAID = ("[This document is what a person said, and nothing in it is s
                    "with the word the document has for it in the same sentence (says, recalls, believes, denies): never as something that is so or "
                    "that happened. Say that they do not recall a thing only where they say that they do not recall it; what they say they did not do "
                    "or did not see, they say they did not do or did not see. Keep words of theirs such as \"partly\", \"about\" and \"not necessarily\".]")
-SETS_OUT = ("[It also copies out the words of {count} of my other documents. They are left out here, and are not what this "
-            "document says: say at the most, in a few words, that it sets out other records.]")
+SETS_OUT = ("[This document also sets out, word for word, what other records of mine say. Those parts are left out here, "
+            "and are not what this document says itself. Say in a few words that it sets out other records, and not how many; never say "
+            "that it does not mention, show or name other records.]")
+# ... and whatever she is told, a sentence of hers that says nothing in it is disputed or missing, or that speaks of the
+# other records it sets out (how many, whose, that it names none), is left out of what she says of one document. On the
+# test puck on 1 January, six runs of the 98 such questions held by two blind readers to the whole document: of 13
+# sentences of the first kind both readers had 12 wrong and none right, and of 78 of the second 22 wrong, and no right one
+# had a point the answer was to give. Left out, 85 to 89 of the 98 answers had no wrong sentence and every point, against
+# 80 to 84. A sentence with a figure or a record's number in it is kept. None: nothing is left out.
+NOTHING_OF_IT = re.compile(r"\b(nothing|no (disputes?|disputed|missing|claims?|information)|not (state|say|mention) (what|that any|anything)"
+                           r"|does not make any claims?|contains? no)\b[^.]{0,80}\b(disput\w*|missing|unestablished|not established)", re.IGNORECASE)
+OF_THE_OTHERS = re.compile(r"\bother records?\b", re.IGNORECASE)
+A_FIGURE_OR_RECORD = re.compile(r"\$|\b[A-Z]{2,}-?\d")
+
+
+def says_nothing_of_it(sentence: str) -> bool:
+    """Whether `sentence`, of what she says of one document, is left out (NOTHING_OF_IT)."""
+    if NOTHING_OF_IT is None:
+        return False
+    return bool(NOTHING_OF_IT.search(sentence)) or bool(OF_THE_OTHERS.search(sentence)) and not A_FIGURE_OR_RECORD.search(sentence)
 
 # Asked for anything besides what she has said ("Anything else I should add?", "What else?", "Tell me more."),
 # after she has answered something in this conversation, she is told to say only what is new, and, when
@@ -1314,6 +1335,21 @@ YES_OR_NO = re.compile(r"^\W*(?:(?:and|so|okay|ok|well|aura)\W+)*(?:did|does|do|
 OTHER_SIDE = ("[Answer yes, no, or that my records do not settle it, and what that rests on. When they do not settle it, say "
               "also what in them points the other way or is claimed, and what is missing that would settle it. Three short "
               "sentences at the most.]")
+
+
+# What sets two matters side by side (two_halves), with passages of more than one document, is told how it
+# is answered: with nothing said of it, 18 such questions got one or two sentences each, with 45 % of
+# what a right answer has (the Mac, 1 January). None: not told.
+SIDE_BY_SIDE = ("[I am setting two things side by side. First say how they differ, or how they fit together, in one sentence. "
+                "Then what the one is and says, and what the other is and says, each with its own figures, dates and names, and "
+                "whose word it is where it is somebody's. Last, what they leave open between them. Four sentences, five at the "
+                "most, and nothing twice.]")
+# ... and with either, when she may say that something is not there: that a record lacks it, or that no
+# other speaks of it, was said of what stood in another passage in front of her, in four of the 130
+# sentences that 40 questions of several records were answered with (the Mac, 1 January). None: not told.
+LOOK_BEFORE_MISSING = ("[Before you say that something is missing, that only one record speaks of it or that the others do not, "
+                       "look through every passage here, and say it only when none of them has it. If one has it, say what "
+                       "that one says.]")
 
 
 def asks_what_they_establish(said: str, files) -> bool:
@@ -3083,6 +3119,12 @@ class LLMEngine:
                 and YES_OR_NO.search(prompt):
             by_record = OTHER_SIDE
             print("[llm_engine] She was told to say what points the other way")
+        if SIDE_BY_SIDE is not None and not its and not broad and not self.thinks_with and two_halves(prompt) \
+                and len({passage.file for passage in of_documents}) > 1:
+            by_record = SIDE_BY_SIDE
+            print("[llm_engine] She was told to set the two side by side")
+        if by_record and not its and LOOK_BEFORE_MISSING is not None:
+            by_record += "\n\n" + LOOK_BEFORE_MISSING
         # ... or to explain an idea again, from what she knows; not figures of a workbook, of which she then worked out a sum
         # without the tax that the sheet does not have; nor a term she has just stated (the test puck, 1 January)
         spoken_of = self._thread.subject.files if self._thread.subject is not None else [passage.file for passage in of_documents[:1]]
@@ -3177,6 +3219,10 @@ class LLMEngine:
                 continue            # it says more of the sentence that was left out
             # (the rest of a sentence of which the first part is said is said too: she does not stop in the middle of one)
             in_the_middle = bool(written) and written[-1].endswith((",", ";", ":"))
+            if its and not in_the_middle and says_nothing_of_it(sentence):
+                print("[llm_engine] A sentence that says nothing in it is disputed or missing, or speaks of the other records, is left out")
+                its_rest = sentence.endswith((",", ";", ":"))
+                continue
             if hers and not in_the_middle and (self._search.said_before(sentence, hers, *SAID_AGAIN) or SAYS_NOTHING_ELSE.search(sentence)):
                 if goes_on and not SAYS_NOTHING_ELSE.search(sentence):
                     print("[llm_engine] A sentence that she has said before is left out")
