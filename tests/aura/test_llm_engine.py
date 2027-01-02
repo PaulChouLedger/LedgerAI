@@ -2917,6 +2917,25 @@ def test_asked_for_anything_else_she_is_told_to_say_only_what_is_new_or_that_the
     assert rule.NOTHING_ELSE in rule.ONLY_WHAT_IS_NEW
 
 
+@pytest.mark.parametrize("said, asks", [
+    ("Anything else?", True), ("Is there something else I should know?", True), ("What else does it say?", True),
+    ("Tell me more.", True), ("Go on.", True),
+    # what is said to be something else is no request for more
+    ("Even if the creation is not related to the company is something else.", False),
+    ("What if the work was something else entirely?", False), ("That's something else.", False)])
+def test_what_is_said_to_be_something_else_does_not_ask_for_more(rule, said, asks):
+    """The test puck, 1 January: "... is not related to the company is something else", a question of his own,
+    was answered "There's nothing else to add."."""
+    assert bool(rule.ASKS_WHAT_ELSE.search(said)) is asks
+
+
+def test_a_question_that_says_something_else_is_answered_as_a_question(rule):
+    engine = engine_with(rule, Model(["Work made in your own time is covered only if it relates to the business."]),
+                         a_ledger_and_others())
+    said = "".join(engine.reply("Even if the creation is not related to the company is something else.", list(A_TURN)))
+    assert rule.ONLY_WHAT_IS_NEW not in last_of(engine._llm.asked[0][0]) and "covered" in said
+
+
 @pytest.mark.parametrize("writes, says", [
     (["It counts one payment twice. ", "The last page is unsigned."], ["The last page is unsigned."]),     # left out, and she goes on
     (["It counts one payment twice. ", "This is a risk to you."], ["There's nothing else to add."]),       # ... with what was said of it

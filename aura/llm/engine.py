@@ -1335,7 +1335,10 @@ def says_nothing_of_it(sentence: str) -> bool:
 # nothing is, that there is nothing else. On the test puck of 31 December, asked so after two answers about
 # one clause of a contract, she was given that clause again with nothing said of it, and gave its fault a
 # third time. ONLY_WHAT_IS_NEW None: not told.
+# ... but not what is said to be something else ("even if the creation is not related to the company is something else",
+# the test puck, 1 January: a question of his own, answered "There's nothing else to add.")
 ASKS_WHAT_ELSE = re.compile(
+    r"(?<!\bis )(?<!\bare )(?<!\bwas )(?<!\bwere )(?<!\bbe )(?<!'s )(?<!\bbeen )"
     r"\b(anything|something|what|who|where|how|nothing|anyone|anybody) else\b|\b(anything|something) (more|further|besides|to add)\b"
     r"|\b(any|what) other\b|\b(tell|give|show) me (some )?more\b|^\W*((yes|okay|ok|sure|and|so)\W+)*(go on|keep going|more)\W*$", re.IGNORECASE)
 ONLY_WHAT_IS_NEW = ("[I have heard your answers above, and I am asking only for what is not in them. Do not say any of it again, "
