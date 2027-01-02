@@ -1211,6 +1211,12 @@ SETS_OUT = ("[This document also sets out, word for word, what other records of 
 # 80 to 84. A sentence with a figure or a record's number in it is kept. None: nothing is left out.
 NOTHING_OF_IT = re.compile(r"\b(nothing|no (disputes?|disputed|missing|claims?|information)|not (state|say|mention) (what|that any|anything)"
                            r"|does not make any claims?|contains? no)\b[^.]{0,80}\b(disput\w*|missing|unestablished|not established)", re.IGNORECASE)
+# ... in whatever words: the document is who does not, and "any" or "what is" stands before what is disputed or missing
+# ("does not dispute anything or state what is missing", "nor does it contain any disputed information"). Not of a person
+# ("she does not dispute any payment"), nor of a thing that is missing by name ("whether the missing names can be found").
+HAS_NONE_OF_IT = re.compile(r"\b((it|this|itself|text|document|record|file|note|log|report|outline|index)( itself)?( also)? does(n't| not)|nor does (it|the \w+))"
+                            r" (\w+ )?(state|say|mention|claim|contain|show|dispute|establish|assert|list|indicate|report|identify|count)\b(?! (whether|if|the truth|the authenticity)\b)"
+                            r"[^.]{0,80}?\b(any|anything|what (is|was))\b[^.]{0,90}?\b(disput\w*|missing|unestablished|not established|unresolved)", re.IGNORECASE)
 OF_THE_OTHERS = re.compile(r"\bother records?\b", re.IGNORECASE)
 A_FIGURE_OR_RECORD = re.compile(r"\$|\b[A-Z]{2,}-?\d")
 
@@ -1219,6 +1225,8 @@ def says_nothing_of_it(sentence: str) -> bool:
     """Whether `sentence`, of what she says of one document, is left out (NOTHING_OF_IT)."""
     if NOTHING_OF_IT is None:
         return False
+    if HAS_NONE_OF_IT.search(sentence) and not A_FIGURE_OR_RECORD.search(sentence):
+        return True
     return bool(NOTHING_OF_IT.search(sentence)) or bool(OF_THE_OTHERS.search(sentence)) and not A_FIGURE_OR_RECORD.search(sentence)
 
 # Asked for anything besides what she has said ("Anything else I should add?", "What else?", "Tell me more."),
@@ -3098,7 +3106,8 @@ class LLMEngine:
             if copied:
                 of_documents = list(found)
                 print(f"[llm_engine] What it copies out of {copied_of} other document(s) is left out: {len(found)} passage(s) have words of its own")
-        common = (lambda sentence: self._search.is_common(sentence) or said_as(sentence) in copied) if its else None
+        common = (lambda sentence: self._search.is_common(sentence) or said_as(sentence) in copied
+                  or self._search.tells_its_reader(sentence)) if its else None
         broad = START_BROAD if START_BROAD is not None and not its and of_documents and not no_such_time and OVERVIEW.search(prompt) \
             and not (HALF_PASSAGES and two_halves(prompt)) else ""
         if broad:

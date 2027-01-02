@@ -134,6 +134,9 @@ class Search:
     def all_under(self, file, heading, question):
         return list(self.sections.get((file, heading), ()))
 
+    def tells_its_reader(self, sentence):
+        return sentence in getattr(self, "notes", ())
+
     def is_common(self, sentence):
         from llm.library import said_as
         return said_as(sentence) in self.common
@@ -2633,6 +2636,11 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
     assert "It shows 9,850 in payments." in said and "A 450 payment appears twice." in said, "the PDF and the workbook of one name"
     assert "18,000" not in said and "does not recall" not in said, "not what the other documents say"
     assert NOTICE not in said, "not the sentence that many documents have"
+    # ... nor a note to the document's reader that several have
+    engine = engine_with(rule, Model(), a_ledger_and_others())
+    engine._search.notes = {NOTICE}
+    list(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+    assert NOTICE not in last_of(engine._llm.asked[0][0])
     assert said.index("appears twice") < said.index(rule.WHAT_IT_SAYS) < said.index("[My question is:")
     assert rule.RECORD_BY_RECORD not in said
     for words in ("what kind of document it is", "each separate thing it says itself", "Leave out the notices",
@@ -2682,6 +2690,22 @@ def test_of_one_document_a_sentence_that_it_lacks_something_or_of_the_other_reco
     rule.NOTHING_OF_IT = None
     engine = engine_with(rule, Model(answer), a_ledger_and_others())
     assert "count them" in "".join(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+
+
+@pytest.mark.parametrize("sentence, left_out", [
+    ("The document itself does not dispute anything or state what is missing.", True),
+    ("This document does not mention any disputes, missing items, or things that are not established.", True),
+    ("It does not establish any claims as facts, nor does it contain any disputed or missing information.", True),
+    ("It does not dispute any facts, nor does it claim anything is missing.", True),
+    # what somebody says, what is missing by name, and what a document leaves open are said
+    ("She does not dispute any payment and recalls two that are missing.", False),
+    ("It does not establish whether the missing names can be recovered.", False),
+    ("It does not establish the truth of any claim, only that they are disputed.", False),
+    ("It does not show any receipt for the $450 that is missing.", False),
+    ("The heater's two missing parts are disputed.", False)])
+def test_that_a_document_has_nothing_disputed_or_missing_is_left_out_in_whatever_words(rule, sentence, left_out):
+    """The test puck, 1 January: the first three of these were said past NOTHING_OF_IT, and wrong of each document."""
+    assert rule.says_nothing_of_it(sentence) is left_out
 
 
 def test_asked_about_a_section_she_is_given_all_of_it_alone_and_again_when_asked_what_else_there_is(rule, capsys):

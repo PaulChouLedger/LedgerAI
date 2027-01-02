@@ -93,6 +93,14 @@ COMMON_SHARE = 0.5
 A_CLAUSE = re.compile(r"((?:[\w'-]+\s+){1,6}?)(?:clause|section|provision)s?\b", re.IGNORECASE)
 LITTLE_WORDS = frozenset("the a an this that of and or in on to for my your our first last next each every any".split())
 COMMON_LEAST = 5
+# A note to the document's reader ("Working note: record where each entry is from", "Check every sum
+# before you rely on it"): a command, by itself or after "... note:". Given one, she said the document does it ("it
+# records where each entry is from and checks every sum"), whatever she was told: on the test puck on 1 January,
+# in two runs of 98 questions six sentences that two blind readers both had as wrong. Left out of what she is given of one
+# document when it stands in NOTE_LEAST documents: a manual's own instructions are what the manual says. None: given.
+TO_ITS_READER = re.compile(r"(?:[A-Z][a-z]+(?: [a-z]+)? note: ?)?(?:do not|identify|separate|distinguish|record|track|keep|treat|verify|confirm"
+                           r"|compare|obtain|preserve|review|check|flag|avoid|cite|consider|ensure|maintain)(?! columns| questions) (?-i:[a-z]).*\.$", re.IGNORECASE)
+NOTE_LEAST = 3
 
 # What a document copies out of others is theirs and not its own (copied_from): another document that is
 # shorter, whose sentences (without the common ones) stand in it to at least COPIED_SHARE, at least
@@ -232,6 +240,14 @@ class Search:
         self._current()
         return said_as(sentence) in self._common
 
+    def tells_its_reader(self, sentence: str) -> bool:
+        """Whether `sentence` is a note that tells whoever reads the document what to do with it (TO_ITS_READER),
+        and stands in NOTE_LEAST documents at the least: one document's own instructions are what it says."""
+        if TO_ITS_READER is None or not TO_ITS_READER.match(sentence.strip()):
+            return False
+        self._current()
+        return len(self._holders().get(said_as(sentence), ())) >= NOTE_LEAST
+
     def copied_in(self, file: str) -> tuple:
         """What the document `file` copies out of others (copied_from): its sentences as said_as has
         them, and how many documents they are of. Worked out when it is first asked for."""
@@ -275,6 +291,14 @@ class Search:
     def _elsewhere(self, files: list) -> frozenset:
         """The sentences of `files` that stand word for word in another document that they name too: one that
         another document copies out of it is still its own."""
+        held = self._holders()
+        text = " ".join(passage.text for file in files for passage in self._of.get(file, ())).lower()
+        named = {other for other in self._of if other not in files and names_it(other, text)}
+        return frozenset(sentence for file in files for passage in self._of.get(file, ()) for one in where.sentences(passage)
+                         for sentence in (said_as(one.text),) if held.get(sentence, set()) & named)
+
+    def _holders(self) -> dict:
+        """Each sentence of the documents, as said_as has it -> the files it stands in."""
         if self._held_by is None:
             held: dict = {}
             for file, passages in self._of.items():
@@ -282,10 +306,7 @@ class Search:
                     for one in where.sentences(passage):
                         held.setdefault(said_as(one.text), set()).add(file)
             self._held_by = held
-        text = " ".join(passage.text for file in files for passage in self._of.get(file, ())).lower()
-        named = {other for other in self._of if other not in files and names_it(other, text)}
-        return frozenset(sentence for file in files for passage in self._of.get(file, ()) for one in where.sentences(passage)
-                         for sentence in (said_as(one.text),) if self._held_by.get(sentence, set()) & named)
+        return self._held_by
 
     def ready(self) -> int:
         """Read the documents as they are now and run the embedding model once, and say how many

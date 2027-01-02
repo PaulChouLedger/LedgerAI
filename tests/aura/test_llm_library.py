@@ -947,7 +947,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "having", "days_of",
-                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common", "is_an_account",
+                      "named", "of_the_named", "written_as", "of_a_side", "files", "as_written", "in_its_own_words", "is_common", "tells_its_reader", "is_an_account",
                       "section_named", "all_under", "said_before", "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
@@ -1073,6 +1073,21 @@ def test_what_stands_word_for_word_in_another_document_it_names_is_not_its_own_e
     monkeypatch.setattr(library, "OWN_IS_ITS_ALONE", False)
     found, _, _ = search.in_its_own_words(["DOC055_Requests.pdf"], "What is it about?", [paper[1], paper[0]])
     assert paper[1] in found
+
+
+def test_a_note_to_the_reader_that_several_documents_have_is_known_and_a_manuals_own_instruction_is_not_one(data, monkeypatch):
+    """The test puck, 1 January: a note that tells the reader what to do was said as what the document does."""
+    note = "Working note: record where every entry is from, and check the sums."
+    bare = "Verify every sum before you rely on it."
+    of = {f"LOG{n}.pdf": a_paper(f"LOG{n}.pdf", f"The log has {n} entries.", note, bare, "The porter keeps the keys.", "Record LOG2",
+                                 first_id=100 * n) for n in (1, 2, 3)}
+    of["Manual.pdf"] = a_paper("Manual.pdf", "Keep the filter clean and dry.", "Check the oil every month.", first_id=900)
+    search = a_search_of(data, of)
+    assert search.tells_its_reader(note) and search.tells_its_reader(bare)
+    for own in ("Keep the filter clean and dry.", "The porter keeps the keys.", "Record LOG2", "The log has 1 entries."):
+        assert not search.tells_its_reader(own), own
+    monkeypatch.setattr(library, "TO_ITS_READER", None)
+    assert not search.tells_its_reader(note)
 
 
 def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):
