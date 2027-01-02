@@ -98,7 +98,7 @@ COMMON_LEAST = 5
 # records where each entry is from and checks every sum"), whatever she was told: on the test puck on 1 January,
 # in two runs of 98 questions six sentences that two blind readers both had as wrong. Left out of what she is given of one
 # document when it stands in NOTE_LEAST documents: a manual's own instructions are what the manual says. None: given.
-TO_ITS_READER = re.compile(r"(?:[A-Z][a-z]+(?: [a-z]+)? note: ?)?(?:do not|identify|separate|distinguish|record|track|keep|treat|verify|confirm"
+TO_ITS_READER = re.compile(r"(?:[A-Z][a-z]+(?: [a-z]+)? (?:notes?|checklist|instructions?|reminder): ?)?(?:do not|identify|separate|distinguish|record|track|keep|treat|verify|confirm"
                            r"|compare|obtain|preserve|review|check|flag|avoid|cite|consider|ensure|maintain)(?! columns| questions) (?-i:[a-z]).*\.$", re.IGNORECASE)
 NOTE_LEAST = 3
 
@@ -284,9 +284,9 @@ class Search:
         if others and len(kept) < len(found):
             others = sorted(self._documents.scored(question, others), key=lambda one: -one.score)
             kept += others[:len(found) - len(kept)]
-        # (what a person's account has that another account of theirs repeats is still what they say)
-        said_again = frozenset() if any(self.is_an_account(file) for file in files) else elsewhere
-        return kept, copied | said_again, of
+        # (an account too: what a deposition reads back of the witness's interview, which it names, is the interview's words,
+        # and two blind readers had it as wrong said as her testimony; her testimony itself stands in this account alone)
+        return kept, copied | elsewhere, of
 
     def _elsewhere(self, files: list) -> frozenset:
         """The sentences of `files` that stand word for word in another document that they name too: one that

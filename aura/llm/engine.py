@@ -1219,13 +1219,42 @@ HAS_NONE_OF_IT = re.compile(r"\b((it|this|itself|text|document|record|file|note|
                             r"[^.]{0,80}?\b(any|anything|what (is|was))\b[^.]{0,90}?\b(disput\w*|missing|unestablished|not established|unresolved)", re.IGNORECASE)
 OF_THE_OTHERS = re.compile(r"\bother records?\b", re.IGNORECASE)
 A_FIGURE_OR_RECORD = re.compile(r"\$|\b[A-Z]{2,}-?\d")
+# ... and a sentence that says back what she was told of the passages ("it leaves out details shared by many of your
+# documents", the test puck, 1 January): nothing of the document.
+TOLD_BACK = re.compile(r"\b(left out here|leaves out (details|what|the parts)|shared by many|many of (my|your|the) (documents|records|files))\b",
+                       re.IGNORECASE)
+# A count that the passages she was given do not have, said of one document ("five depositions", where it sets out six
+# of July and she was given five): the number is left out and the rest of the sentence said, as a count of what she has
+# only part of. A_COUNT: the things that are counted so; None: said as she wrote it.
+A_COUNT = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen"
+                     r"|eighteen|nineteen|twenty|thirty|forty|fifty|\d{1,3}) (?=(depositions|records|documents|exhibits|witnesses|interviews"
+                     r"|events|items|entries|requests|people|persons|participants|plaintiffs|defendants|files|emails|messages|payments)\b)",
+                     re.IGNORECASE)
+WORD_NUMBER = {word: n for n, word in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                                                  "fifteen sixteen seventeen eighteen nineteen".split())} | {"twenty": 20, "thirty": 30,
+                                                                                                          "forty": 40, "fifty": 50}
+
+
+def without_counts_not_in(sentence: str, text: str) -> str:
+    """`sentence` without each count of things (A_COUNT) that `text`, the passages she was given, has neither in words
+    nor in figures."""
+    if A_COUNT is None:
+        return sentence
+    def kept(match):
+        said = match.group(1).lower()
+        n = int(said) if said.isdigit() else WORD_NUMBER[said]
+        words = [word for word, of in WORD_NUMBER.items() if of == n]
+        have = re.search(rf"(?<![\w.,/-]){n}(?!\d|[.,]\d)", text) or any(re.search(rf"\b{word}\b", text, re.IGNORECASE) for word in words)
+        return match.group(0) if have else ""
+    said = A_COUNT.sub(kept, sentence)
+    return said[:1].upper() + said[1:] if said != sentence else sentence
 
 
 def says_nothing_of_it(sentence: str) -> bool:
     """Whether `sentence`, of what she says of one document, is left out (NOTHING_OF_IT)."""
     if NOTHING_OF_IT is None:
         return False
-    if HAS_NONE_OF_IT.search(sentence) and not A_FIGURE_OR_RECORD.search(sentence):
+    if HAS_NONE_OF_IT.search(sentence) and not A_FIGURE_OR_RECORD.search(sentence) or TOLD_BACK.search(sentence):
         return True
     return bool(NOTHING_OF_IT.search(sentence)) or bool(OF_THE_OTHERS.search(sentence)) and not A_FIGURE_OR_RECORD.search(sentence)
 
@@ -3216,6 +3245,7 @@ class LLMEngine:
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         written = []
+        its_text = " ".join(passage.text for passage in found) if its else ""
         writes = self._writes(messages, abort_event, timing, asked)
         hers = [part for turn in turn_history if turn["role"] == "assistant" for part in {*in_parts(turn["content"]),
                                                                                                           *re.split(r"(?<=[.!?])\s+", turn["content"])}] if only_new else []
@@ -3243,6 +3273,11 @@ class LLMEngine:
                     written.append(NOTHING_ELSE)
                     yield NOTHING_ELSE
                 break
+            if its and not in_the_middle:
+                counted = without_counts_not_in(sentence, its_text)
+                if counted != sentence:
+                    print("[llm_engine] A count that the passages do not have is left out of a sentence")
+                    sentence = counted
             written.append(sentence)
             left_out = False
             yield sentence

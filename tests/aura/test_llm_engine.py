@@ -2650,6 +2650,29 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
     assert "[llm_engine] Given the passages of 2 file(s) alone (2), and told what to say of the document" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("sentence, text, said", [
+    ("It lists five payments from May.", "Payments of May: one, two, three, four.", "It lists payments from May."),
+    ("It lists five payments from May.", "The five payments of May.", "It lists five payments from May."),
+    ("It lists 5 payments and 12 records.", "Five payments.", "It lists 5 payments and records."),
+    ("It lists twelve records.", "Records 1 to 12 of the year.", "It lists twelve records."),
+    ("It lists 450 payments.", "Payments of 9,450 and DOC450.", "It lists payments."),
+    ("Six witnesses are named.", "The witnesses.", "Witnesses are named."),
+    ("It shows five years of rent.", "Rent.", "It shows five years of rent.")])      # not a count of things it sets out
+def test_a_count_of_one_document_that_her_passages_do_not_have_is_not_said(rule, sentence, text, said):
+    """The test puck, 1 January: "five depositions" of a chronology that sets out six of that month, counted from the five she had."""
+    assert rule.without_counts_not_in(sentence, text) == said
+
+
+def test_in_an_answer_about_one_document_a_count_its_passages_do_not_have_is_left_out(rule, capsys):
+    engine = engine_with(rule, Model(["It lists five payments. ", "A 450 payment appears twice."]), a_ledger_and_others())
+    said = "".join(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+    assert "It lists payments." in said and "A 450 payment appears twice." in said
+    assert "A count that the passages do not have is left out" in capsys.readouterr().out
+    rule.A_COUNT = None
+    engine = engine_with(rule, Model(["It lists five payments."]), a_ledger_and_others())
+    assert "five" in "".join(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
+
+
 def test_what_the_one_document_copies_out_of_others_is_left_out_and_she_is_told_so(rule, capsys):
     ledger = a_ledger_and_others()
     engine = engine_with(rule, Model(), ledger)
@@ -2702,7 +2725,11 @@ def test_of_one_document_a_sentence_that_it_lacks_something_or_of_the_other_reco
     ("It does not establish whether the missing names can be recovered.", False),
     ("It does not establish the truth of any claim, only that they are disputed.", False),
     ("It does not show any receipt for the $450 that is missing.", False),
-    ("The heater's two missing parts are disputed.", False)])
+    ("The heater's two missing parts are disputed.", False),
+    # what she was told of the passages, said back
+    ("You should note that it leaves out details shared by many of your documents.", True),
+    ("It says nothing of other papers, only that they are left out here.", True),
+    ("The landlord left out the boiler's receipts.", False)])
 def test_that_a_document_has_nothing_disputed_or_missing_is_left_out_in_whatever_words(rule, sentence, left_out):
     """The test puck, 1 January: the first three of these were said past NOTHING_OF_IT, and wrong of each document."""
     assert rule.says_nothing_of_it(sentence) is left_out

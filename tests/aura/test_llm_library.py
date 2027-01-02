@@ -1084,10 +1084,33 @@ def test_a_note_to_the_reader_that_several_documents_have_is_known_and_a_manuals
     of["Manual.pdf"] = a_paper("Manual.pdf", "Keep the filter clean and dry.", "Check the oil every month.", first_id=900)
     search = a_search_of(data, of)
     assert search.tells_its_reader(note) and search.tells_its_reader(bare)
+    checklist = "Filing checklist: confirm the sender; keep the envelope; compare the dates."
+    of = {f"LOG{n}.pdf": a_paper(f"LOG{n}.pdf", f"The log has {n} entries.", checklist, first_id=500 + 10 * n) for n in (1, 2, 3)}
+    assert a_search_of(data, of).tells_its_reader(checklist)
+    search = a_search_of(data, {f"LOG{n}.pdf": a_paper(f"LOG{n}.pdf", f"The log has {n} entries.", note, bare, "The porter keeps the keys.",
+                                                         "Record LOG2", first_id=100 * n) for n in (1, 2, 3)}
+                             | {"Manual.pdf": a_paper("Manual.pdf", "Keep the filter clean and dry.", "Check the oil every month.", first_id=900)})
     for own in ("Keep the filter clean and dry.", "The porter keeps the keys.", "Record LOG2", "The log has 1 entries."):
         assert not search.tells_its_reader(own), own
     monkeypatch.setattr(library, "TO_ITS_READER", None)
     assert not search.tells_its_reader(note)
+
+
+def test_what_a_deposition_reads_back_of_the_witness_s_interview_is_the_interview_s_and_not_her_testimony(data):
+    """The test puck, 1 January: what a deposition read back of the witness's interview was said as her sworn testimony."""
+    interview = ("Owen says he parked the van in the yard.", "He recalls telling the day shift about the brake.")
+    own = ("Q: Did you report the brake? A: Yes.", "Q: In writing? A: No.", "Q: Who drove it next? A: I do not know.",
+           "Q: Was the yard locked? A: It was.", "The excerpt is incomplete.")
+    paper = a_paper("DOC070_Deposition_Owen_Tarrant.pdf", *own, "The witness is asked about the account in DOC047.", *interview,
+                    first_id=201)
+    of = {"DOC047_Interview_Owen_Tarrant.pdf": a_paper("DOC047_Interview_Owen_Tarrant.pdf", *interview, "He was not on shift that night.",
+                                                       first_id=101),
+          "DOC070_Deposition_Owen_Tarrant.pdf": paper}
+    search = a_search_of(data, of)
+    assert search.is_an_account("DOC070_Deposition_Owen_Tarrant.pdf")
+    _, left_out, _ = search.in_its_own_words(["DOC070_Deposition_Owen_Tarrant.pdf"], "What is it about?", list(paper))
+    assert {library.said_as(one) for one in interview} <= left_out
+    assert not {library.said_as(one) for one in own} & left_out
 
 
 def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):
