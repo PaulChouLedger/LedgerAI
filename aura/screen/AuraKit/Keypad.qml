@@ -3,6 +3,9 @@
 // is typed; whoever has the keypad empties `code` when it is to be typed again.
 //     Keypad { digits: 6; onEntered: (code) => ... }
 // A key types when the finger is lifted from it. The keys are not glass: there are twelve of them.
+// A key is 116 across (100 until 1 January: the user, "make passcode touchpad buttons larger"), and it is
+// touched anywhere in its share of the pad, the gaps around it included, so a finger between two keys types
+// the nearer one. The pad is no taller than before: the gaps are narrower up and down than across.
 import QtQuick
 
 Item {
@@ -11,9 +14,11 @@ Item {
     property int digits: 6
     property bool busy: false                // what was typed is being looked at: the keys type nothing
     signal entered(string code)
-    readonly property real key: 100
-    readonly property real gap: 20
-    width: 3 * key + 2 * gap; height: 60 + 4 * key + 3 * gap
+    readonly property real key: 116
+    readonly property real across: 30         // between two keys side by side
+    readonly property real down: 12           // between two rows
+    readonly property real below: 40          // from the top of the dots to the first row
+    width: 3 * key + 2 * across; height: below + 4 * key + 3 * down
 
     function type(digit) {
         if (busy || code.length >= digits)
@@ -37,36 +42,42 @@ Item {
             }
         }
     }
+    // Each key stands in the middle of its cell, and the cells touch: half of every gap is the key's.
     Grid {
-        y: 60; columns: 3; spacing: pad.gap
+        x: -pad.across / 2; y: pad.below - pad.down / 2; columns: 3
         opacity: pad.busy ? 0.5 : 1
         Repeater {
             model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "back"]
-            Rectangle {
-                id: one
+            Item {
+                id: cell
                 required property string modelData
-                objectName: modelData === "" ? "" : "key " + modelData
-                width: pad.key; height: pad.key; radius: pad.key / 2
-                // The place left of the nought is empty, and it is there: a thing that is not visible takes no
-                // place in a Grid, and the nought then stood under the four with the key that takes back beside it.
-                opacity: modelData === "" ? 0 : 1
-                color: Qt.rgba(1, 1, 1, touch.pressed ? 0.38 : modelData === "back" ? 0 : 0.14)
-                Type {
-                    visible: one.modelData !== "back"
+                width: pad.key + pad.across; height: pad.key + pad.down
+                Rectangle {
+                    id: one
+                    objectName: cell.modelData === "" ? "" : "key " + cell.modelData
                     anchors.centerIn: parent
-                    text: one.modelData; size: Look.title; weight: Look.strong
-                }
-                Icon {
-                    visible: one.modelData === "back"
-                    anchors.centerIn: parent
-                    name: "delete"; size: Look.icon
+                    width: pad.key; height: pad.key; radius: pad.key / 2
+                    // The place left of the nought is empty, and it is there: a thing that is not visible takes no
+                    // place in a Grid, and the nought then stood under the four with the key that takes back beside it.
+                    opacity: cell.modelData === "" ? 0 : 1
+                    color: Qt.rgba(1, 1, 1, touch.pressed ? 0.38 : cell.modelData === "back" ? 0 : 0.14)
+                    Type {
+                        visible: cell.modelData !== "back"
+                        anchors.centerIn: parent
+                        text: cell.modelData; size: Look.title; weight: Look.strong
+                    }
+                    Icon {
+                        visible: cell.modelData === "back"
+                        anchors.centerIn: parent
+                        name: "delete"; size: Look.icon
+                    }
                 }
                 TapHandler {
                     id: touch
-                    enabled: !pad.busy && one.modelData !== ""
+                    enabled: !pad.busy && cell.modelData !== ""
                     gesturePolicy: TapHandler.ReleaseWithinBounds
                     longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
-                    onTapped: one.modelData === "back" ? pad.code = pad.code.slice(0, -1) : pad.type(one.modelData)
+                    onTapped: cell.modelData === "back" ? pad.code = pad.code.slice(0, -1) : pad.type(cell.modelData)
                 }
             }
         }

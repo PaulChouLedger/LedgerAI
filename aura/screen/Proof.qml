@@ -39,7 +39,7 @@ Item {
         id: pad
         objectName: "keypad"
         visible: proof.by === "passcode"
-        anchors.horizontalCenter: parent.horizontalCenter; y: 268
+        anchors.horizontalCenter: parent.horizontalCenter; y: 262
         onEntered: (code) => proof.entered(code)
         onCodeChanged: proof.touched()
     }
