@@ -2667,8 +2667,8 @@ def test_a_count_of_one_document_that_her_passages_do_not_have_is_not_said(rule,
 
 
 HEARING = ("Examination 1 Q: How long did you drive? 2 A: About six hours. 3 Q: Were you forced to drive at night? "
-           "4 A: Not in those words. I felt that saying no would cost me the route. 5 Q: Did you log the stops? 6 A: No. "
-           "Q: Were you forced to drive at night? A: Not in those words.")
+           "4 A: Not as such. I felt that saying no would cost me the route. 5 Q: Did you log the stops? 6 A: No. "
+           "Q: Were you forced to drive at night? A: Not as such.")
 NOTES = ("Tomas describes loading and route work. He says he did not keep a written log of his stops. "
          "He cannot recall the name of the depot manager. Status: summary of an interview, not a verbatim record.")
 
@@ -2676,8 +2676,8 @@ NOTES = ("Tomas describes loading and route work. He says he did not keep a writ
 @pytest.mark.parametrize("sentence, text, said", [
     # a word of a question answered "no" is not his, and his answer is said
     ("He recalls being forced to drive at night to keep the route.", HEARING,
-     'Asked "Were you forced to drive at night?", he answered: "Not in those words. I felt that saying no would cost me the route."'),
-    ("He says he was not forced to drive at night in those words.", HEARING, None),     # said as a denial
+     'Asked "Were you forced to drive at night?", he answered: "Not as such. I felt that saying no would cost me the route."'),
+    ("He says he was not forced to drive at night as such.", HEARING, None),     # said as a denial
     ("He testifies that he did not log the stops.", HEARING, None),
     ("He was asked whether he was forced to drive at night.", HEARING, None),          # the question is said as one
     # "does not recall" where the account says he did not, or says nothing of recalling it
@@ -2686,8 +2686,8 @@ NOTES = ("Tomas describes loading and route work. He says he did not keep a writ
     ("He describes the loading and route work, though he does not recall the weather.", NOTES, "He describes the loading and route work."),
     ("He does not recall the weather that week.", NOTES, "")])
 def test_what_she_says_of_an_account_is_held_to_what_the_person_answered(rule, sentence, text, said):
-    """The test puck, 1 January: "She recalls feeling threatened" of a witness asked whether she was threatened who
-    answered "Not in those words", and "does not recall keeping" time sheets she said she did not keep."""
+    """The test puck, 1 January: a witness said to recall what she had answered was not so, put that way, and not to
+    recall keeping a record she had said she did not keep."""
     assert rule.held_to_the_answer(sentence, text) == said
 
 
@@ -2696,7 +2696,7 @@ def test_of_an_account_her_sentence_is_said_as_the_account_has_it(rule, capsys):
     engine = engine_with(rule, Model(["It is the deposition of Tomas Brandt. ", "He recalls being forced to drive at night."]), hearing)
     engine._search.accounts = {"Deposition of Tomas Brandt.pdf"}
     said = "".join(engine.reply("What is the principal subject and key takeaway of the Deposition of Tomas Brandt?", []))
-    assert 'he answered: "Not in those words.' in said and "recalls being forced" not in said
+    assert 'he answered: "Not as such.' in said and "recalls being forced" not in said
     assert "A sentence of an account is said as the account has it" in capsys.readouterr().out
     rule.HELD_TO_THE_ANSWER = None
     engine = engine_with(rule, Model(["He recalls being forced to drive at night."]), hearing)

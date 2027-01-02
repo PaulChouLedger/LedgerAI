@@ -1237,7 +1237,7 @@ WORD_NUMBER = {word: n for n, word in enumerate("zero one two three four five si
 
 
 # Of an account (ACCOUNT_IS_SAID), a sentence of hers is held to what the person answered. Asked whether he was forced,
-# a witness answers "Not in those words", and she writes "He recalls being forced"; he says he did not keep a log, and she
+# a witness answers "Not as such", and she writes "He recalls being forced"; he says he did not keep a log, and she
 # writes that he "does not recall keeping" one. Such a sentence mostly has a point the answer is to give as well, so it is
 # said as the account has it, and left out only where nothing of it stands. HELD_TO_THE_ANSWER None: said as she wrote it.
 HELD_TO_THE_ANSWER = True
