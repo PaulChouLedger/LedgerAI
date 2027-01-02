@@ -2659,6 +2659,7 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
     ("It lists five depositions.", "A deposition of 5 July. Line 5: a deposition.", "It lists depositions."),
     ("It lists 450 payments.", "Payments of 9,450 and DOC450.", "It lists payments."),
     ("Six witnesses are named.", "The witnesses.", "Witnesses are named."),
+    ("et al. lists five depositions.", "The depositions.", "et al. lists depositions."),   # a sentence that was cut at "Inc."
     ("It shows five years of rent.", "Rent.", "It shows five years of rent.")])      # not a count of things it sets out
 def test_a_count_of_one_document_that_her_passages_do_not_have_is_not_said(rule, sentence, text, said):
     """The test puck, 1 January: "five depositions" of a chronology that sets out six of that month, counted from the five she had."""

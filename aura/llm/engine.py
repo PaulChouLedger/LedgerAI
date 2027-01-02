@@ -1250,7 +1250,8 @@ def without_counts_not_in(sentence: str, text: str) -> str:
                          text, re.IGNORECASE)
         return match.group(0) if have else ""
     said = A_COUNT.sub(kept, sentence)
-    return said[:1].upper() + said[1:] if said != sentence else sentence
+    first = A_COUNT.match(sentence)
+    return said[:1].upper() + said[1:] if first and not said.startswith(first.group(0)) else said
 
 
 def says_nothing_of_it(sentence: str) -> bool:
