@@ -2654,7 +2654,9 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
     ("It lists five payments from May.", "Payments of May: one, two, three, four.", "It lists payments from May."),
     ("It lists five payments from May.", "The five payments of May.", "It lists five payments from May."),
     ("It lists 5 payments and 12 records.", "Five payments.", "It lists 5 payments and records."),
-    ("It lists twelve records.", "Records 1 to 12 of the year.", "It lists twelve records."),
+    ("It lists twelve records.", "Records: 12, of the year.", "It lists twelve records."),
+    ("It lists 20 events.", "The 20 anchor events of the case.", "It lists 20 events."),
+    ("It lists five depositions.", "A deposition of 5 July. Line 5: a deposition.", "It lists depositions."),
     ("It lists 450 payments.", "Payments of 9,450 and DOC450.", "It lists payments."),
     ("Six witnesses are named.", "The witnesses.", "Witnesses are named."),
     ("It shows five years of rent.", "Rent.", "It shows five years of rent.")])      # not a count of things it sets out

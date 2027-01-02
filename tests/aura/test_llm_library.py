@@ -1098,19 +1098,20 @@ def test_a_note_to_the_reader_that_several_documents_have_is_known_and_a_manuals
 
 def test_what_a_deposition_reads_back_of_the_witness_s_interview_is_the_interview_s_and_not_her_testimony(data):
     """The test puck, 1 January: what a deposition read back of the witness's interview was said as her sworn testimony."""
-    interview = ("Owen says he parked the van in the yard.", "He recalls telling the day shift about the brake.")
-    own = ("Q: Did you report the brake? A: Yes.", "Q: In writing? A: No.", "Q: Who drove it next? A: I do not know.",
-           "Q: Was the yard locked? A: It was.", "The excerpt is incomplete.")
-    paper = a_paper("DOC070_Deposition_Owen_Tarrant.pdf", *own, "The witness is asked about the account in DOC047.", *interview,
-                    first_id=201)
+    interview = ("Owen says he parked the van in the yard.", "He recalls telling the day shift about the brake.", "Yes.")
+    own = ("1 Q: Did you report the brake?", "2 A: Yes.", "3 Q: In writing?", "4 A: No.", "The excerpt is incomplete.")
+    back = ("5 Q: Is this what your interview records?", "6 A: Owen says he parked the van in the yard.",
+            "7 Q: Is this what your interview records?", "8 A: He recalls telling the day shift about the brake.")
+    paper = a_paper("DOC070_Deposition_Owen_Tarrant.pdf", *own, "The witness is asked about the account in DOC047.", *back,
+                    *interview[:2], first_id=201)
     of = {"DOC047_Interview_Owen_Tarrant.pdf": a_paper("DOC047_Interview_Owen_Tarrant.pdf", *interview, "He was not on shift that night.",
                                                        first_id=101),
           "DOC070_Deposition_Owen_Tarrant.pdf": paper}
     search = a_search_of(data, of)
     assert search.is_an_account("DOC070_Deposition_Owen_Tarrant.pdf")
     _, left_out, _ = search.in_its_own_words(["DOC070_Deposition_Owen_Tarrant.pdf"], "What is it about?", list(paper))
-    assert {library.said_as(one) for one in interview} <= left_out
-    assert not {library.said_as(one) for one in own} & left_out
+    assert {library.said_as(one) for one in interview[:2] + back[1::2]} <= left_out, "read back, with its line's marker or without"
+    assert not {library.said_as(one) for one in own} & left_out, "a short answer is hers, though the interview has it too"
 
 
 def test_a_document_with_next_to_nothing_of_its_own_is_given_as_it_was(data):

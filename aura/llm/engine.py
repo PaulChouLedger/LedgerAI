@@ -1225,7 +1225,8 @@ TOLD_BACK = re.compile(r"\b(left out here|leaves out (details|what|the parts)|sh
                        re.IGNORECASE)
 # A count that the passages she was given do not have, said of one document ("five depositions", where it sets out six
 # of July and she was given five): the number is left out and the rest of the sentence said, as a count of what she has
-# only part of. A_COUNT: the things that are counted so; None: said as she wrote it.
+# only part of. It is had when the passages put the number, in figures or in words, by the same things ("5 depositions",
+# "depositions: 5"): a 5 anywhere is a day, a line or a page. A_COUNT: the things that are counted so; None: said as she wrote it.
 A_COUNT = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen"
                      r"|eighteen|nineteen|twenty|thirty|forty|fifty|\d{1,3}) (?=(depositions|records|documents|exhibits|witnesses|interviews"
                      r"|events|items|entries|requests|people|persons|participants|plaintiffs|defendants|files|emails|messages|payments)\b)",
@@ -1236,15 +1237,17 @@ WORD_NUMBER = {word: n for n, word in enumerate("zero one two three four five si
 
 
 def without_counts_not_in(sentence: str, text: str) -> str:
-    """`sentence` without each count of things (A_COUNT) that `text`, the passages she was given, has neither in words
-    nor in figures."""
+    """`sentence` without each count of things (A_COUNT) that `text`, the passages she was given, does not put by
+    the same things."""
     if A_COUNT is None:
         return sentence
     def kept(match):
-        said = match.group(1).lower()
+        said, things = match.group(1).lower(), match.group(2).lower()
         n = int(said) if said.isdigit() else WORD_NUMBER[said]
-        words = [word for word, of in WORD_NUMBER.items() if of == n]
-        have = re.search(rf"(?<![\w.,/-]){n}(?!\d|[.,]\d)", text) or any(re.search(rf"\b{word}\b", text, re.IGNORECASE) for word in words)
+        number = "|".join([str(n)] + [word for word, of in WORD_NUMBER.items() if of == n])
+        thing = re.escape(things[:-3] if things.endswith("ies") else things.rstrip("s")[:-1] if things.endswith("sses") else things.rstrip("s"))
+        have = re.search(rf"(?<![\w.,/-])({number})(?![\w]|[.,]\d)( [\w-]+){{0,2}} {thing}\w*\b|\b{thing}\w*:? ({number})(?![\w]|[.,]\d)",
+                         text, re.IGNORECASE)
         return match.group(0) if have else ""
     said = A_COUNT.sub(kept, sentence)
     return said[:1].upper() + said[1:] if said != sentence else sentence

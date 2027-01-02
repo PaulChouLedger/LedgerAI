@@ -246,7 +246,7 @@ class Search:
         if TO_ITS_READER is None or not TO_ITS_READER.match(sentence.strip()):
             return False
         self._current()
-        return len(self._holders().get(said_as(sentence), ())) >= NOTE_LEAST
+        return len(self._holders().get(told_as(sentence), ())) >= NOTE_LEAST
 
     def copied_in(self, file: str) -> tuple:
         """What the document `file` copies out of others (copied_from): its sentences as said_as has
@@ -294,8 +294,8 @@ class Search:
         held = self._holders()
         text = " ".join(passage.text for file in files for passage in self._of.get(file, ())).lower()
         named = {other for other in self._of if other not in files and names_it(other, text)}
-        return frozenset(sentence for file in files for passage in self._of.get(file, ()) for one in where.sentences(passage)
-                         for sentence in (said_as(one.text),) if held.get(sentence, set()) & named)
+        return frozenset(said_as(one.text) for file in files for passage in self._of.get(file, ()) for one in where.sentences(passage)
+                         if held.get(told_as(one.text), set()) & named)
 
     def _holders(self) -> dict:
         """Each sentence of the documents, as said_as has it -> the files it stands in."""
@@ -304,7 +304,7 @@ class Search:
             for file, passages in self._of.items():
                 for passage in passages:
                     for one in where.sentences(passage):
-                        held.setdefault(said_as(one.text), set()).add(file)
+                        held.setdefault(told_as(one.text), set()).add(file)
             self._held_by = held
         return self._held_by
 
@@ -716,6 +716,17 @@ def keep_vectors(data_dir: Path, kept: dict) -> None:
 def said_as(sentence: str) -> str:
     """`sentence` as it is compared with others: its words, in small letters, without a "..." at its end."""
     return " ".join(sentence.removesuffix("...").split()).lower()
+
+
+TOLD_LEAST = 5
+
+
+def told_as(sentence: str) -> str:
+    """`sentence` as said_as has it, without the line's number and "Q:" or "A:" a transcript puts before it when
+    what follows is TOLD_LEAST words or more ("2 A: Yes." is an answer of its own wherever "Yes." stands)."""
+    said = said_as(sentence)
+    told = re.sub(r"^(\d+ )?[qa]: ", "", said)
+    return told if len(told.split()) >= TOLD_LEAST else said
 
 
 def common_sentences(of: dict) -> frozenset:
