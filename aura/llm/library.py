@@ -268,9 +268,7 @@ class Search:
         if others and len(kept) < len(found):
             others = sorted(self._documents.scored(question, others), key=lambda one: -one.score)
             kept += others[:len(found) - len(kept)]
-        # (what a person's account has that another account of theirs repeats is still what they say)
-        said_again = frozenset() if any(self.is_an_account(file) for file in files) else elsewhere
-        return kept, copied | said_again, of
+        return kept, copied, of
 
     def _elsewhere(self, files: list) -> frozenset:
         """The sentences of `files` that stand word for word in another document that they name too: one that

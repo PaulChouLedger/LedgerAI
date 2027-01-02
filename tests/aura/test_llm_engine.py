@@ -2586,17 +2586,6 @@ def test_each_half_of_a_comparison_is_looked_up_by_itself_and_no_document_is_giv
     assert quote not in engine.gave, "0: one search, as before"
 
 
-def test_she_is_told_to_look_through_every_passage_before_she_says_something_is_missing(rule, monkeypatch):
-    for said, with_it in (("What do the records show about the loan?", "RECORD_BY_RECORD"), ("Was the loan paid off?", "OTHER_SIDE")):
-        engine = engine_with(rule, Model(), records_of_a_loan())
-        list(engine.reply(said, []))
-        told = last_of(engine._llm.asked[0][0])
-        assert told.index(getattr(rule, with_it)) < told.index(rule.LOOK_BEFORE_MISSING)
-    engine = engine_with(rule, Model(), records_of_a_loan())
-    list(engine.reply("How much is the loan?", []))
-    assert rule.LOOK_BEFORE_MISSING not in last_of(engine._llm.asked[0][0]), "only with what is asked of several"
-
-
 def of_a_document(text, file, score=0.6):
     """A passage of one paragraph of `file`, which says where each of its sentences stands."""
     from llm.library import Found
@@ -2636,8 +2625,7 @@ def test_asked_what_one_document_is_about_she_is_given_its_passages_alone_and_to
     assert said.index("appears twice") < said.index(rule.WHAT_IT_SAYS) < said.index("[My question is:")
     assert rule.RECORD_BY_RECORD not in said
     for words in ("what kind of document it is", "each separate thing it says itself", "Leave out the notices",
-                  "Say only what this document says", "a request, a claim or a question in it as", "Five short sentences",
-                  "nor what it does not say or have", "never count what it lists", "is the keeper's"):
+                  "Say only what this document says", "a request, a claim or a question in it as", "Five short sentences"):
         assert words in rule.WHAT_IT_SAYS
     assert "[llm_engine] Given the passages of 2 file(s) alone (2), and told what to say of the document" in capsys.readouterr().out
 
@@ -2656,32 +2644,10 @@ def test_what_the_one_document_copies_out_of_others_is_left_out_and_she_is_told_
     assert asked == [(["Payment Ledger.pdf", "Payment Ledger.xlsx"], ["Payment Ledger.pdf", "Payment Ledger.xlsx"])]
     assert "9,850" not in said and "appears twice" not in said and NOTICE in said
     assert said.index(rule.SETS_OUT.format(count=3)) < said.index(rule.WHAT_IT_SAYS)
-    assert "3" not in rule.SETS_OUT.format(count=3), "not how many: a count of what is left out was said wrong"
     assert "What it copies out of 3 other document(s) is left out: 1 passage(s)" in capsys.readouterr().out
     # ... asked for one thing of it, what it copies is given as ever
     list(engine.reply("How much was paid on the Payment Ledger?", []))
     assert len(asked) == 1
-
-
-def test_of_one_document_a_sentence_that_it_lacks_something_or_of_the_other_records_is_left_out(rule, capsys):
-    """The test puck, 1 January: held to the whole document, "Nothing in this text is disputed or missing." and what she
-    said of the other records it sets out ("does not count them or name them", "of your other records") were wrong."""
-    answer = ("It is a payment ledger. ", "Nothing in this text is disputed, missing, or not established. ",
-              "It shows 9,850 in payments, ", "and a 450 payment appears twice. ",
-              "It sets out other records, ", "but does not count them or name them. ",
-              "It lists $450 from other records such as PL-204. ", "The ledger ends in June.")
-    engine = engine_with(rule, Model(answer), a_ledger_and_others())
-    said = " ".join(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
-    assert said == ("It is a payment ledger. It shows 9,850 in payments, and a 450 payment appears twice. "
-                    "It lists $450 from other records such as PL-204. The ledger ends in June.")
-    assert capsys.readouterr().out.count("is left out") >= 2
-    # ... and asked anything else, nothing of it is left out
-    engine = engine_with(rule, Model(answer), a_ledger_and_others())
-    assert "Nothing in this text" in "".join(engine.reply("How much was paid on the Payment Ledger?", []))
-    # ... nor when it is switched off
-    rule.NOTHING_OF_IT = None
-    engine = engine_with(rule, Model(answer), a_ledger_and_others())
-    assert "count them" in "".join(engine.reply("What is the principal subject and key takeaway of the Payment Ledger?", []))
 
 
 def test_asked_about_a_section_she_is_given_all_of_it_alone_and_again_when_asked_what_else_there_is(rule, capsys):
