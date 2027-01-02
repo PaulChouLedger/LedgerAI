@@ -1236,6 +1236,74 @@ WORD_NUMBER = {word: n for n, word in enumerate("zero one two three four five si
                                                                                                           "forty": 40, "fifty": 50}
 
 
+# Of an account (ACCOUNT_IS_SAID), a sentence of hers is held to what the person answered. Asked whether he was forced,
+# a witness answers "Not in those words", and she writes "He recalls being forced"; he says he did not keep a log, and she
+# writes that he "does not recall keeping" one. Such a sentence mostly has a point the answer is to give as well, so it is
+# said as the account has it, and left out only where nothing of it stands. HELD_TO_THE_ANSWER None: said as she wrote it.
+HELD_TO_THE_ANSWER = True
+ASKED_AND_DENIED = re.compile(r"\bQ: ((?:(?!\bQ:)[^?]){3,200})\?\s*(?:\d+ )?A: (?:A: )?((?:No|Not)\b(?:(?!\d+ [QA]:).){0,300})")
+ASKED_AT_MOST = 4        # a question asked more often than this is the form's, not the examiner's
+A_QUESTION = re.compile(r"\bQ: [^?]{3,200}\?")
+NOT_RECALLED = re.compile(r"\b(?:not|n't|cannot|no longer|never)\s+(?:\w+\s+)?(?:recall|remember)s?\b", re.IGNORECASE)
+NEGATED = re.compile(r"\b(not|no|never|n't|nor|none|without|den(y|ies|ied|ying))\b", re.IGNORECASE)
+PLAIN_WORDS = frozenset("says said states stated recalls recall remember does that with from were have about would could their there "
+                        "which being they this that them then than what when where also into only some other such these those "
+                        "witness document record account deposition interview testimony asked answered believes believed".split())
+
+
+def stem(word: str) -> str:
+    word = word.lower()
+    for ending in ("ing", "ed", "es", "s"):
+        if word.endswith(ending) and len(word) - len(ending) >= 4:
+            word = word[:-len(ending)]
+            break
+    return word.rstrip("e")
+
+
+def content_of(text: str) -> list:
+    return [stem(word) for word in re.findall(r"[A-Za-z]{4,}", text) if word.lower() not in PLAIN_WORDS]
+
+
+def held_to_the_answer(sentence: str, text: str):
+    """What of `sentence`, said of an account whose passages are `text`, is to be said: None, as it is; or the
+    account's own words where it takes a word from a question that was answered "no" and does not deny it, or says
+    that somebody does not recall what the account does not say they do not recall; "" where nothing of it stands."""
+    if HELD_TO_THE_ANSWER is None or re.search(r"\b(question|asked|asks|answers?)\b", sentence, re.IGNORECASE):
+        return None
+    words = re.findall(r"[A-Za-z']+", sentence)
+    answered = set(content_of(A_QUESTION.sub(" ", text)))
+    for asked in ASKED_AND_DENIED.finditer(text):
+        if len(re.findall(re.escape(asked.group(1).strip()), text)) > ASKED_AT_MOST:
+            continue
+        of_it = set(content_of(asked.group(1))) - answered
+        for at, word in enumerate(words):
+            if stem(word) in of_it and not NEGATED.search(" ".join(words[:at])):
+                who = words[0].lower() if words and words[0] in ("He", "She", "They") else "the witness"
+                answer = re.sub(r"\s+", " ", asked.group(2)).strip()
+                return f'Asked "{asked.group(1).strip()}?", {who} answered: "{answer}"'
+    recalled = NOT_RECALLED.search(sentence)
+    if recalled:
+        wanted = set(content_of(sentence[recalled.end():])[:6])
+        if not wanted:
+            return None
+        for said in NOT_RECALLED.finditer(text):
+            if wanted & set(content_of(text[said.end():said.end() + 120])):
+                return None
+        best, most = "", 1
+        for one in re.split(r"(?<=[.!?])\s+|\n+", text):
+            one = re.sub(r"^(\d+ )?[QA]: ", "", one.strip())
+            shared = len(wanted & set(content_of(one)))
+            if NEGATED.search(one) and shared > most and not re.match(r"^[A-Z][\w ]{0,30}:", one):
+                best, most = one, shared
+        if best:
+            return best
+        # ... or what comes before it, where that stands by itself
+        joins = list(re.finditer(r",?\s+\b(?:but|though|although|and|while|yet)\b\s+", sentence[:recalled.start()]))
+        before = sentence[:joins[-1].start()].rstrip(" ,;") if joins else ""
+        return before + "." if len(before.split()) >= 5 else ""
+    return None
+
+
 def without_counts_not_in(sentence: str, text: str) -> str:
     """`sentence` without each count of things (A_COUNT) that `text`, the passages she was given, does not put by
     the same things."""
@@ -3149,9 +3217,11 @@ class LLMEngine:
         by_record = RECORD_BY_RECORD if (RECORD_BY_RECORD is not None and not broad and not self.thinks_with
                                          and len({passage.file for passage in of_documents}) > 1
                                          and asks_what_they_establish(prompt, self._search.files())) else ""
+        account = False
         if its:
             by_record = (SETS_OUT.format(count=copied_of) + "\n\n" if copied else "") + WHAT_IT_SAYS
-            if ACCOUNT_IS_SAID is not None and any(self._search.is_an_account(file) for file in its):
+            account = any(self._search.is_an_account(file) for file in its)
+            if ACCOUNT_IS_SAID is not None and account:
                 by_record += "\n\n" + ACCOUNT_IS_SAID
                 print("[llm_engine] She was told that it is what somebody said")
         elif by_record:
@@ -3277,6 +3347,14 @@ class LLMEngine:
                     written.append(NOTHING_ELSE)
                     yield NOTHING_ELSE
                 break
+            if its and account and not in_the_middle:
+                held = held_to_the_answer(sentence, its_text)
+                if held == "":
+                    print("[llm_engine] A sentence of an account that nothing in it bears out is left out")
+                    continue
+                if held:
+                    print("[llm_engine] A sentence of an account is said as the account has it")
+                    sentence = held
             if its and not in_the_middle:
                 counted = without_counts_not_in(sentence, its_text)
                 if counted != sentence:
